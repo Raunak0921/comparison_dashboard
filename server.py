@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import json
 import hashlib
@@ -19,10 +19,12 @@ import urllib.error
 
 import pandas as pd
 
-import backend
-import database
-import dashboard_service
-import prediction_service
+import auth
+from comparison import backend
+from comparison import database
+from comparison import dashboard_service
+from comparison import prediction_service
+from pharmacy import server as pharmacy_server
 
 
 ROOT = Path(__file__).resolve().parent

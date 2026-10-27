@@ -11,6 +11,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 import auth
 import server
+from comparison import database
 from pharmacy import server as pharmacy_server
 
 
@@ -121,6 +122,14 @@ class ModuleSelectionRouteTests(unittest.TestCase):
             httpd.shutdown()
             httpd.server_close()
             thread.join(timeout=5)
+
+    def test_comparison_data_paths_remain_at_project_root(self):
+        project_root = Path(server.ROOT)
+        self.assertEqual(database.DATABASE_PATH, project_root / "hospital_data.db")
+        self.assertEqual(
+            database.UPLOADS_DIR,
+            project_root / "uploads" / "raw_reports",
+        )
 
     def test_development_reload_status_is_quiet_when_disabled(self):
         with patch.dict(os.environ, {"DASHBOARD_DEV_RELOAD": ""}):

@@ -750,7 +750,7 @@ class UploadManagementTests(unittest.TestCase):
         dashboard_service._invalidate_data_caches()
 
         with patch(
-            "prediction_service.get_prediction",
+            "comparison.prediction_service.get_prediction",
             return_value={"hasData": False, "message": "No data"},
         ):
             html = dashboard_service.export_interactive_html().decode("utf-8")

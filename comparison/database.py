@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import hashlib
 import json
@@ -15,8 +15,11 @@ from pathlib import Path
 import pandas as pd
 
 
-DATABASE_PATH = Path(__file__).resolve().parent / "hospital_data.db"
-UPLOADS_DIR = Path(__file__).resolve().parent / "uploads" / "raw_reports"
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+DATABASE_PATH = PROJECT_ROOT / "hospital_data.db"
+_INITIALIZED_DATABASES = set()
+_DATABASE_INITIALIZATION_LOCK = threading.Lock()
+UPLOADS_DIR = PROJECT_ROOT / "uploads" / "raw_reports"
 BASE_COLUMNS = [
     "id",
     "hospital_name",

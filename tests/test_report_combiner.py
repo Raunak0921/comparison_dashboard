@@ -64,7 +64,7 @@ class TestReportCombiner(unittest.TestCase):
         first = read_raw_file("cached-admissions.csv", content)
         first.iloc[0, 0] = "mutated"
 
-        with patch("report_combiner._read_raw_file", side_effect=AssertionError):
+        with patch("comparison.report_combiner._read_raw_file", side_effect=AssertionError):
             cached = read_raw_file("cached-admissions.csv", content)
 
         self.assertEqual(cached.iloc[0, 0], "CACHE-UNIQUE-1")
