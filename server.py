@@ -8,11 +8,14 @@ import os
 import re
 import threading
 import traceback
+import webbrowser
 from email import policy
 from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+import urllib.request
+import urllib.error
 
 import pandas as pd
 
@@ -20,11 +23,12 @@ import backend
 import database
 import dashboard_service
 import prediction_service
-import scraper_importer
 
 
 ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "static"
+COMPARISON_STATIC = ROOT / "comparison" / "static"
+PHARMACY_STATIC = ROOT / "pharmacy" / "static"
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_REQUEST_BYTES = 80 * 1024 * 1024
 logger = logging.getLogger("hospital_dashboard")
@@ -36,7 +40,12 @@ def _development_version():
         ".git", ".pytest_cache", ".venv", "__pycache__",
         "backup", "tests", "uploads",
     }
-    for base, python_only in ((ROOT, True), (STATIC, False)):
+    for base, python_only in (
+        (ROOT, True),
+        (STATIC, False),
+        (COMPARISON_STATIC, False),
+        (PHARMACY_STATIC, False),
+    ):
         for current, directories, files in os.walk(base):
             directories[:] = [
                 name for name in directories if name not in ignored_directories
@@ -63,14 +72,27 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         request = urlparse(self.path)
         try:
-            if (
-                request.path == "/api/dev/version"
-                and os.environ.get("DASHBOARD_DEV_RELOAD") == "1"
-            ):
+            if request.path == "/api/auth/status":
+                username = auth.username_from_cookie(self.headers.get("Cookie"))
                 self._json_response({
-                    "enabled": True,
-                    "version": _development_version(),
+                    "setup_required": not auth.is_setup_complete(),
+                    "authenticated": username is not None,
+                    "username": username,
                 })
+            elif request.path == "/api/dev/version":
+                enabled = os.environ.get("DASHBOARD_DEV_RELOAD") == "1"
+                payload = {"enabled": enabled}
+                if enabled:
+                    payload["version"] = _development_version()
+                self._json_response(payload)
+            elif not self._is_public_path(request.path) and not self._authenticated():
+                if request.path.startswith("/api/") or request.path.startswith("/pharmacy-api/"):
+                    self._json_response({"error": "Please log in to continue."}, status=401)
+                else:
+                    self.send_response(303)
+                    self.send_header("Location", "/?login=required")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
             elif request.path == "/api/health":
                 self._json_response({"status": "ok"})
             elif request.path == "/api/options":
@@ -132,8 +154,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 self.wfile.write(content)
-            elif request.path == "/" or request.path == "/dashboard":
-                self._static_response("dashboard.html")
+
+            elif request.path == "/":
+                self._static_response("index.html")
+            elif request.path == "/dashboard":
+                self._static_response("dashboard.html", (COMPARISON_STATIC,))
+            elif request.path in ("/pharmacy", "/pharmacy/"):
+                self._static_response("index.html", (PHARMACY_STATIC,))
+            elif request.path == "/pharmacy/app.js":
+                self._static_response("app.js", (PHARMACY_STATIC,))
+            elif request.path == "/pharmacy/styles.css":
+                self._static_response("styles.css", (PHARMACY_STATIC,))
+            elif request.path.startswith("/pharmacy-api/"):
+                self._proxy_pharmacy_request("GET", request)
             elif request.path.startswith("/assets/"):
                 relative_path = request.path.removeprefix("/assets/")
                 self._static_response(relative_path)
@@ -148,10 +181,91 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 status=500,
             )
 
+    def _proxy_pharmacy_request(self, method, request):
+        path = "/api" + request.path.removeprefix("/pharmacy-api")
+        target = f"http://127.0.0.1:8001{path}"
+
+        if request.query:
+            target += "?" + request.query
+
+        data = None
+        if method in ("POST", "DELETE"):
+            length = int(self.headers.get("Content-Length", "0"))
+            data = self.rfile.read(length)
+
+        headers = {"Origin": "http://127.0.0.1:8001"}
+        for name in ("Content-Type", "Accept"):
+            value = self.headers.get(name)
+            if value:
+                headers[name] = value
+
+        proxy_request = urllib.request.Request(
+            target, data=data, headers=headers, method=method
+        )
+
+        try:
+            response = urllib.request.urlopen(proxy_request, timeout=120)
+        except urllib.error.HTTPError as error:
+            response = error
+
+        with response:
+            body = response.read()
+            self.send_response(response.status)
+            self.send_header(
+                "Content-Type",
+                response.headers.get("Content-Type", "application/json"),
+            )
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+
+
     def do_POST(self):
         request = urlparse(self.path)
         try:
-            if request.path == "/api/upload":
+            if request.path == "/api/auth/setup":
+                payload = self._json_body()
+                if not isinstance(payload, dict):
+                    raise ValueError("Account details must be a JSON object.")
+                username = auth.create_account(
+                    payload.get("username"), payload.get("password")
+                )
+                token = auth.create_session(username)
+                self._json_response(
+                    {"authenticated": True, "username": username},
+                    status=201,
+                    set_cookie=self._session_cookie(token),
+                )
+            elif request.path == "/api/auth/login":
+                payload = self._json_body()
+                if not isinstance(payload, dict):
+                    raise ValueError("Login details must be a JSON object.")
+                username = auth.verify_credentials(
+                    payload.get("username"), payload.get("password")
+                )
+                if username is None:
+                    self._json_response(
+                        {"error": "The username or password is incorrect."},
+                        status=401,
+                    )
+                else:
+                    token = auth.create_session(username)
+                    self._json_response(
+                        {"authenticated": True, "username": username},
+                        set_cookie=self._session_cookie(token),
+                    )
+            elif request.path == "/api/auth/logout":
+                auth.destroy_session(self.headers.get("Cookie"))
+                self._json_response(
+                    {"authenticated": False},
+                    set_cookie=self._session_cookie("", expired=True),
+                )
+            elif not self._authenticated():
+                self._json_response({"error": "Please log in to continue."}, status=401)
+            elif request.path.startswith("/pharmacy-api/"):
+                self._proxy_pharmacy_request("POST", request)
+            elif request.path == "/api/upload":
                 files, fields = self._multipart_files()
                 result = dashboard_service.upload_files(
                     files,
@@ -183,12 +297,56 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._json_response({"error": "Not found."}, status=404)
         except (ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
             self._json_response({"error": str(error)}, status=400)
+        except auth.AuthError as error:
+            self._json_response({"error": str(error)}, status=error.status)
         except Exception as error:
             logger.error("POST %s failed: %s\n%s", request.path, error, traceback.format_exc())
             self._json_response(
                 {"error": "The dashboard request failed. Check the server log for details."},
                 status=500,
             )
+
+    def do_DELETE(self):
+        request = urlparse(self.path)
+        try:
+            if not self._authenticated():
+                self._json_response({"error": "Please log in to continue."}, status=401)
+            elif request.path.startswith("/pharmacy-api/"):
+                self._proxy_pharmacy_request("DELETE", request)
+            else:
+                self._json_response({"error": "Not found."}, status=404)
+        except Exception as error:
+            logger.error("DELETE %s failed: %s\n%s", request.path, error, traceback.format_exc())
+            self._json_response(
+                {"error": "The dashboard request failed. Check the server log for details."},
+                status=500,
+            )
+
+    def _authenticated(self):
+        return auth.username_from_cookie(self.headers.get("Cookie")) is not None
+
+    @staticmethod
+    def _is_public_path(path):
+        return (
+            path == "/"
+            or path.startswith("/assets/")
+            or path in {
+                "/api/health",
+                "/api/dev/version",
+                "/api/auth/status",
+                "/api/auth/setup",
+                "/api/auth/login",
+                "/api/auth/logout",
+            }
+        )
+
+    @staticmethod
+    def _session_cookie(token, expired=False):
+        max_age = 0 if expired else auth.SESSION_LIFETIME_SECONDS
+        return (
+            f"{auth.SESSION_COOKIE}={token}; Path=/; HttpOnly; "
+            f"SameSite=Strict; Max-Age={max_age}"
+        )
 
     def _query_dict(self, query):
         parameters = parse_qs(query, keep_blank_values=True)
@@ -315,9 +473,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(content)
 
-    def _static_response(self, relative_path):
-        static_path = (STATIC / relative_path).resolve()
-        if not static_path.is_relative_to(STATIC.resolve()) or not static_path.is_file():
+    def _static_response(self, relative_path, roots=None):
+        static_path = None
+        for root in roots or (STATIC, COMPARISON_STATIC):
+            candidate = (root / relative_path).resolve()
+            if candidate.is_relative_to(root.resolve()) and candidate.is_file():
+                static_path = candidate
+                break
+        if static_path is None:
             self._json_response({"error": "Not found."}, status=404)
             return
         content = static_path.read_bytes()
@@ -334,12 +497,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(content)
 
-    def _json_response(self, payload, status=200):
+    def _json_response(self, payload, status=200, set_cookie=None):
         content = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(content)))
         self.send_header("Cache-Control", "no-store")
+        if set_cookie is not None:
+            self.send_header("Set-Cookie", set_cookie)
         self.end_headers()
         self.wfile.write(content)
 
@@ -355,13 +520,30 @@ def main():
     host = "127.0.0.1"
     port = int(os.environ.get("DASHBOARD_PORT", "8010"))
     httpd = ThreadingHTTPServer((host, port), DashboardHandler)
-    print(f"Hospital executive dashboard running at http://{host}:{port}")
+    pharmacy_httpd = None
     try:
+        pharmacy_server.init_db()
+        pharmacy_httpd = ThreadingHTTPServer(
+            (pharmacy_server.HOST, pharmacy_server.PORT),
+            pharmacy_server.Handler,
+        )
+        threading.Thread(target=pharmacy_httpd.serve_forever, daemon=True).start()
+        dashboard_url = f"http://{host}:{port}"
+        print(f"Executive dashboard running at {dashboard_url}")
+        if os.environ.get("DASHBOARD_DEV_RELOAD") != "1":
+            try:
+                if not webbrowser.open(dashboard_url):
+                    logger.warning("Could not open a browser automatically; visit %s", dashboard_url)
+            except webbrowser.Error as error:
+                logger.warning("Could not open a browser automatically: %s", error)
         httpd.serve_forever()
     except KeyboardInterrupt:
         print("\nStopping dashboard server.")
     finally:
         httpd.server_close()
+        if pharmacy_httpd is not None:
+            pharmacy_httpd.shutdown()
+            pharmacy_httpd.server_close()
 
 
 if __name__ == "__main__":

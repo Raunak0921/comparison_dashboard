@@ -14,9 +14,7 @@ from pathlib import Path
 
 import pandas as pd
 
-import backend
-import database
-import report_combiner
+from comparison import backend, database, report_combiner
 
 
 _OFFLINE_ROW_COLUMNS = [
@@ -127,7 +125,8 @@ def export_interactive_html():
     offline_js = (static_dir / "offline-dashboard.js").read_text(encoding="utf-8")
     prediction_js = (static_dir / "prediction.js").read_text(encoding="utf-8")
     prediction_css = (static_dir / "prediction.css").read_text(encoding="utf-8")
-    logo = base64.b64encode((static_dir / "vedansh-logo.png").read_bytes()).decode("ascii")
+    logo_path = Path(__file__).resolve().parents[1] / "static" / "vedansh-logo.png"
+    logo = base64.b64encode(logo_path.read_bytes()).decode("ascii")
     page = page.replace(
         'src="/assets/vedansh-logo.png"',
         f'src="data:image/png;base64,{logo}"',
@@ -171,7 +170,7 @@ def export_interactive_html():
 
 
 def _offline_prediction_cache(datasets):
-    import prediction_service
+    from comparison import prediction_service
 
     hospitals = sorted({
         str(item["hospital_name"]).strip()
@@ -195,7 +194,7 @@ def _offline_prediction_cache(datasets):
 
 
 def _prediction_horizon_variant(result, horizon):
-    import prediction_service
+    from comparison import prediction_service
 
     variant = copy.deepcopy(result)
     if not variant.get("hasData"):

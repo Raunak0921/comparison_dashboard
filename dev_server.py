@@ -4,6 +4,9 @@ import os
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
+import webbrowser
 from pathlib import Path
 
 
@@ -62,11 +65,34 @@ def stop_server(process):
         process.wait()
 
 
+def open_dashboard_when_ready(process):
+    port = os.environ.get("DASHBOARD_PORT", "8010")
+    dashboard_url = f"http://127.0.0.1:{port}"
+    health_url = f"{dashboard_url}/api/health"
+    deadline = time.monotonic() + 15
+    while process.poll() is None and time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(health_url, timeout=1) as response:
+                if response.status == 200:
+                    try:
+                        opened = webbrowser.open(dashboard_url)
+                    except webbrowser.Error as error:
+                        print(f"Could not open a browser automatically: {error}")
+                        return
+                    if not opened:
+                        print(f"Could not open a browser automatically; visit {dashboard_url}")
+                    return
+        except (urllib.error.URLError, TimeoutError):
+            time.sleep(0.2)
+    print(f"Dashboard did not become ready for automatic opening; visit {dashboard_url}")
+
+
 def main():
     signature = python_source_signature()
     process = start_server()
     print("Watching Python and static files for local dashboard changes.")
     try:
+        open_dashboard_when_ready(process)
         while process.poll() is None:
             time.sleep(0.5)
             current_signature = python_source_signature()

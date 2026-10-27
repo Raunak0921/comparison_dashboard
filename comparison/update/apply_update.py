@@ -2,9 +2,9 @@
 """Merge the prediction dashboard into the Comparison dashboard.
 
 Run from your project folder (the one with server.py):
-    python comparison_update/apply_update.py
+    python comparison/update/apply_update.py
 
-Backups of every file it changes go to comparison_update/backup/.
+Backups of every file it changes go to comparison/update/backup/.
 Nothing is written unless ALL edits can be applied.
 """
 from __future__ import annotations
@@ -15,14 +15,14 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent if (HERE.parent / "server.py").exists() else Path.cwd()
-STATIC = ROOT / "static"
+ROOT = HERE.parents[1]
+STATIC = ROOT / "comparison" / "static"
 FILES = {
     "js": STATIC / "dashboard.js",
     "html": STATIC / "dashboard.html",
     "css": STATIC / "dashboard.css",
     "server": ROOT / "server.py",
-    "service": ROOT / "dashboard_service.py",
+    "service": ROOT / "comparison" / "dashboard_service.py",
 }
 REPLACED_FUNCTIONS = [
     "createComparisonFields", "loadComparison", "zeroComparisonData",
@@ -109,10 +109,15 @@ def patch_css(src):
 def patch_server(src):
     if "/api/comparison/forecast" in src:
         return src
-    if "import prediction_service" not in src:
-        src = src.replace("import dashboard_service\n", "import dashboard_service\nimport prediction_service\n", 1)
-        if "import prediction_service" not in src:
-            raise RuntimeError("could not add the import to server.py")
+    if "prediction_service" not in src:
+        anchor = "from comparison import backend, dashboard_service, database\n"
+        if anchor not in src:
+            raise RuntimeError("could not add the comparison forecast import to server.py")
+        src = src.replace(
+            anchor,
+            anchor.rstrip("\n") + ", prediction_service\n",
+            1,
+        )
     route = (
         '            elif request.path == "/api/comparison/forecast":\n'
         '                parameters = self._query_dict(request.query)\n'

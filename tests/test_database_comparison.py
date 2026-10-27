@@ -5,8 +5,7 @@ from pathlib import Path
 
 import pandas as pd
 
-import backend
-import database
+from comparison import backend, database
 
 
 class DatabaseComparisonPipelineTests(unittest.TestCase):

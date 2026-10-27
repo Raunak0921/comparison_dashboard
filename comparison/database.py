@@ -17,8 +17,6 @@ import pandas as pd
 
 DATABASE_PATH = Path(__file__).resolve().parent / "hospital_data.db"
 UPLOADS_DIR = Path(__file__).resolve().parent / "uploads" / "raw_reports"
-_DATABASE_INITIALIZATION_LOCK = threading.Lock()
-_INITIALIZED_DATABASES = set()
 BASE_COLUMNS = [
     "id",
     "hospital_name",

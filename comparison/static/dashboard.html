@@ -5,14 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#102f49">
   <title>Vedansh Medicare Pvt Ltd · Executive Dashboard</title>
-  <link rel="stylesheet" href="/assets/dashboard.css?v=20261026-compact-flow-average">
-  <script src="/assets/dashboard.js?v=20261026-day-month-year" defer></script>
+  <link rel="stylesheet" href="/assets/dashboard.css?v=20261022-compact-dashboard-sections">
+  <script src="/assets/dashboard.js?v=20261020-all-hospitals-default" defer></script>
   <link rel="stylesheet" href="/assets/prediction.css?v=20261019-interactive-forecast-charts">
   <script src="/assets/prediction.js?v=20261019-opd-services-db-filter" defer></script>
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="/" aria-label="Vedansh Medicare Pvt Ltd dashboard home">
+    <a class="brand" href="/" aria-label="Return to dashboard modules">
       <img class="brand-logo" src="/assets/vedansh-logo.png" alt="Vedansh Medicare logo">
       <span class="brand-copy">
         <span class="brand-kicker">VEDANSH MEDICARE</span>
@@ -22,6 +22,7 @@
     <nav class="view-tabs" aria-label="Dashboard view">
       <button class="view-tab is-active" type="button" data-view="overview" aria-pressed="true">Dashboard</button>
       <button class="view-tab" type="button" data-view="comparison" aria-pressed="false">Comparison Dashboard</button>
+      <a class="view-tab module-home-tab" href="/">All modules</a>
     </nav>
     <div class="topbar-period" aria-label="Data range">
       <span>DATA RANGE</span>
@@ -38,6 +39,14 @@
   <main class="app-layout">
     <div class="page-shell">
     <section id="overview-view">
+    <section class="module-intro" aria-labelledby="hospital-module-title">
+      <div>
+        <p class="eyebrow">HOSPITAL PERFORMANCE</p>
+        <h1 id="hospital-module-title">Hospital operations</h1>
+        <p class="module-intro-copy">A clear view of revenue, patient activity, services, and performance trends.</p>
+      </div>
+      <span class="module-intro-badge"><i></i> EXECUTIVE VIEW</span>
+    </section>
     <section class="filters-panel dashboard-toolbar" aria-label="Dashboard controls">
       <div class="dashboard-toolbar-main">
         <label class="field hospital-filter-field">

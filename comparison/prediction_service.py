@@ -24,8 +24,7 @@ from functools import lru_cache
 import numpy as np
 import pandas as pd
 
-import backend
-import dashboard_service
+from comparison import backend, dashboard_service
 
 MAX_HORIZON = 12
 CONFIDENCE_Z = 1.2816  # 80% interval

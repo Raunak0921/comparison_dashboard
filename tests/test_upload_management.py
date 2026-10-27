@@ -14,9 +14,8 @@ from unittest.mock import patch
 
 import pandas as pd
 
-import backend
-import dashboard_service
-import database
+import auth
+from comparison import backend, dashboard_service, database
 from server import DashboardHandler, MAX_REQUEST_BYTES, MAX_UPLOAD_BYTES
 
 
@@ -30,6 +29,10 @@ def make_csv(headers, rows):
 
 class UploadManagementTests(unittest.TestCase):
     def setUp(self):
+        self.auth_patch = patch.object(
+            auth, "username_from_cookie", return_value="test-user"
+        )
+        self.auth_patch.start()
         self.temp_dir = tempfile.TemporaryDirectory()
         self.original_database_path = database.DATABASE_PATH
         self.original_uploads_dir = database.UPLOADS_DIR
@@ -43,6 +46,7 @@ class UploadManagementTests(unittest.TestCase):
         database.DATABASE_PATH = self.original_database_path
         database.UPLOADS_DIR = self.original_uploads_dir
         self.temp_dir.cleanup()
+        self.auth_patch.stop()
 
     def test_development_version_endpoint_requires_dev_mode(self):
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), DashboardHandler)
@@ -67,7 +71,9 @@ class UploadManagementTests(unittest.TestCase):
                 )
                 connection.request("GET", "/api/dev/version")
                 response = connection.getresponse()
-                self.assertEqual(response.status, 404)
+                payload = json.loads(response.read().decode("utf-8"))
+                self.assertEqual(response.status, 200)
+                self.assertFalse(payload["enabled"])
                 connection.close()
         finally:
             httpd.shutdown()
@@ -269,7 +275,7 @@ class UploadManagementTests(unittest.TestCase):
         self.assertEqual(result["kpis"]["revenue"], 400)
         self.assertAlmostEqual(result["kpis"]["per_day_revenue"], 400 / 366)
         with patch(
-            "prediction_service.get_prediction",
+            "comparison.prediction_service.get_prediction",
             return_value={"hasData": False, "message": "No data"},
         ):
             html = dashboard_service.export_interactive_html().decode("utf-8")
@@ -706,7 +712,7 @@ class UploadManagementTests(unittest.TestCase):
         )
 
         with patch(
-            "prediction_service.get_prediction",
+            "comparison.prediction_service.get_prediction",
             return_value={"hasData": False, "message": "No data"},
         ):
             html = dashboard_service.export_interactive_html().decode("utf-8")

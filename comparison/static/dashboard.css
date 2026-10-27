@@ -1014,3 +1014,84 @@ body { font-size: 14px; }
   .upload-management-controls > .field,
   .upload-management-controls > .upload-files-field { flex: 1 1 180px; width: auto; }
 }
+
+/* Executive dashboard visual refinement */
+.topbar {
+  min-height: 72px;
+  padding-right: clamp(18px, 3.2vw, 48px);
+  padding-left: clamp(18px, 3.2vw, 48px);
+  background: linear-gradient(108deg, #102f49 0%, #143d59 70%, #174963 100%);
+  box-shadow: 0 5px 18px rgba(16, 47, 73, .17);
+}
+.brand-logo { width: 40px; height: 40px; border-radius: 11px; }
+.brand-copy strong { font-size: 16px; }
+.view-tabs { padding: 4px; border-color: rgba(255,255,255,.18); border-radius: 10px; background: rgba(255,255,255,.075); }
+.view-tab { min-height: 34px; padding: 6px 12px; border-radius: 7px; font-size: 11px; transition: background .16s ease, color .16s ease; }
+.view-tab.is-active { background: #e8f5f3; color: #117b76; }
+.view-tab.module-home-tab { display: inline-flex; align-items: center; color: #d7e5f0; text-decoration: none; }
+.view-tab.module-home-tab:hover { background: rgba(255,255,255,.12); color: #fff; }
+.module-intro {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  margin: 0 0 11px;
+  padding: 3px 2px;
+}
+.module-intro .eyebrow { margin-bottom: 4px; color: #16877f; font-size: 9px; }
+.module-intro h1 { margin: 0; color: #12324a; font-size: clamp(23px, 2vw, 29px); letter-spacing: -.04em; }
+.module-intro-copy { margin: 5px 0 0; color: #637886; font-size: 12px; }
+.module-intro-badge { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 8px; padding: 8px 11px; border: 1px solid #dbe9e6; border-radius: 999px; color: #476b6b; background: #f6fbfa; font-size: 9px; font-weight: 800; letter-spacing: .1em; }
+.module-intro-badge i { width: 6px; height: 6px; border-radius: 50%; background: #1a9a78; box-shadow: 0 0 0 3px #1a9a7818; }
+.app-layout { padding-top: 17px; }
+.filters-panel.dashboard-toolbar { border-color: #e0e8eb; border-radius: 12px; background: rgba(255,255,255,.96); box-shadow: 0 5px 16px rgba(24,53,75,.045); }
+.field { color: #526a79; }
+.dashboard-toolbar .field select, .dashboard-toolbar .field input { min-height: 34px; border-color: #d9e4e8; border-radius: 8px; background-color: #fff; color: #18364c; font-size: 11px; }
+.dashboard-toolbar .field select:hover, .dashboard-toolbar .field input:hover { border-color: #aacac7; }
+.dashboard-toolbar .field select:focus, .dashboard-toolbar .field input:focus { border-color: #168f88; box-shadow: 0 0 0 3px rgba(22,143,136,.1); }
+.toolbar-dropdown > summary, .upload-management-panel > summary { min-height: 34px; border-color: #d9e4e8; border-radius: 8px; }
+.kpi-card { border-color: #e1e9eb; border-radius: 13px; box-shadow: 0 4px 14px rgba(24,53,75,.045); }
+.kpi-card:hover { box-shadow: 0 9px 20px rgba(24,53,75,.09); }
+.chart-card, .panel { border-color: #e1e9eb; box-shadow: 0 5px 18px rgba(24,53,75,.045); }
+.chart-card { border-radius: 14px; }
+.chart-heading h3 { color: #1b3a50; font-size: 13px; font-weight: 760; letter-spacing: -.01em; }
+
+@media (max-width: 680px) {
+  .topbar { gap: 7px 10px; }
+  .view-tabs { max-width: 100%; overflow-x: auto; scrollbar-width: thin; }
+  .view-tab { flex: 0 0 auto; }
+  .app-layout { padding-top: 12px; }
+  .module-intro { align-items: flex-start; }
+  .module-intro h1 { font-size: 22px; }
+  .module-intro-copy { max-width: 290px; font-size: 11px; line-height: 1.45; }
+  .module-intro-badge { gap: 6px; padding: 7px 8px; font-size: 8px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .view-tab { transition: none; }
+}
+
+@media (max-width: 400px) {
+  body { min-width: 0; }
+  .topbar {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto auto;
+  }
+  .view-tabs { grid-column: 1 / -1; grid-row: 2; width: 100%; flex-wrap: wrap; overflow: visible; }
+  .view-tabs .view-tab { flex: 1 1 72px; justify-content: center; text-align: center; white-space: normal; }
+  .topbar-period {
+    grid-column: 1 / -1;
+    grid-row: 3;
+    display: flex;
+    align-items: baseline;
+    gap: 7px;
+    width: 100%;
+    padding-top: 2px;
+    text-align: left;
+  }
+  .topbar-period strong { text-align: left; }
+  .app-layout { width: 100%; }
+  .page-shell { width: 100%; }
+  .module-intro { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .module-intro-badge { width: fit-content; }
+}

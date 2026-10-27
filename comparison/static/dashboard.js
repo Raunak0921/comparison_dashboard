@@ -1,4 +1,4 @@
-"use strict";
+﻿"use strict";
 
 const COLORS = {
   navy: "#102f49",
@@ -15,7 +15,7 @@ const MONTH_NAMES = [
   "January", "February", "March", "April", "May", "June",
   "July", "August", "September", "October", "November", "December",
 ];
-const DASHBOARD_HOSPITALS = ["NIMMS Hospital", "Surya Hospital"];
+const DASHBOARD_HOSPITALS = ["Surya Hospital", "NIMMS Hospital", "Vedansh Hospital"];
 const COMPARISON_SERIES_KEYS = ["first", "second", "third"];
 const DASHBOARD_CATEGORY_MAX_ROWS = 15;
 const DASHBOARD_CATEGORY_ROW_HEIGHT = 28;
@@ -1052,12 +1052,12 @@ function legacyInsightItems(insights, charts, kpis) {
   return [
     { icon: "🎯", label: "Days daily target was met", value: "Unavailable — refresh dashboard data" },
     {
-      icon: "🏆",
+      icon: "🏠",
       label: "Best earning day",
       value: trend ? `${trend.label} · ${compactMoney(trend.value)}` : "—",
     },
     {
-      icon: "🔀",
+      icon: "📀",
       label: "Revenue from IPD vs OPD",
       value: totalRevenue
         ? `IPD ${insightShare(ipdRevenue, totalRevenue)} · OPD ${insightShare(opdRevenue, totalRevenue)}`

@@ -11,9 +11,7 @@ from unittest.mock import patch
 
 import pandas as pd
 
-import backend
-import dashboard_service
-import database
+from comparison import backend, dashboard_service, database
 
 
 class WebDashboardServiceTests(unittest.TestCase):
@@ -523,7 +521,7 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertEqual(target["monthlyTarget"], 25_500_000)
         self.assertAlmostEqual(target["target"], 25_500_000 * 36, delta=0.01)
 
-    @patch("prediction_service.get_prediction", return_value={"hasData": False, "message": "No data"})
+    @patch("comparison.prediction_service.get_prediction", return_value={"hasData": False, "message": "No data"})
     def test_interactive_export_is_self_contained_and_omits_patient_ids(self, get_prediction):
         html = dashboard_service.export_interactive_html()
         text = html.decode("utf-8")
@@ -564,7 +562,7 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertEqual(get_prediction.call_count, 1)
 
     def test_offline_prediction_horizon_variants_match_live_predictions(self):
-        import prediction_service
+        from comparison import prediction_service
 
         for mode, month, period, full_horizon, shorter_horizon in (
             ("Year", None, None, 12, 3),
@@ -598,7 +596,7 @@ class WebDashboardServiceTests(unittest.TestCase):
                 )
 
     def test_prediction_uses_selected_hospital_and_supports_one_year_horizon(self):
-        import prediction_service
+        from comparison import prediction_service
 
         other_hospital = pd.DataFrame([{
             "DOA": "05/01/2024", "DOD": "08/01/2024", "Month": "January",

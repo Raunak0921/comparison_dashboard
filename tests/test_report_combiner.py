@@ -6,8 +6,8 @@ from unittest.mock import patch
 
 import pandas as pd
 
-import backend
-from report_combiner import (
+from comparison import backend
+from comparison.report_combiner import (
     OUTPUT_COLUMNS,
     _parse_date_column,
     combine_reports,
@@ -76,7 +76,7 @@ class TestReportCombiner(unittest.TestCase):
         )
         frame = read_raw_file("admissions.csv", content)
 
-        with patch("report_combiner.read_raw_file", side_effect=AssertionError):
+        with patch("comparison.report_combiner.read_raw_file", side_effect=AssertionError):
             merged, report = combine_reports(
                 [("admissions.csv", content)],
                 parsed_frames={hashlib.sha256(content).hexdigest(): frame},
@@ -394,7 +394,7 @@ class TestReportCombiner(unittest.TestCase):
         )
 
         with patch(
-            "report_combiner.pd.Timestamp.today",
+            "comparison.report_combiner.pd.Timestamp.today",
             return_value=pd.Timestamp("2026-10-20"),
         ):
             merged, _ = combine_reports([("admissions.csv", admission)])

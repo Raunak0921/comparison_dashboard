@@ -1,6 +1,6 @@
-# Hospital Dashboard
+# Vedansh Medicare Executive Dashboard
 
-A local dashboard for hospital reporting, comparison, and prediction.
+A local dashboard for hospital reporting, comparison, prediction, and pharmacy analytics.
 
 ## Run locally on Windows
 
@@ -13,8 +13,18 @@ python -m pip install -r requirements.txt
 python dev_server.py
 ```
 
-Open <http://127.0.0.1:8010> in your browser. The application creates
-`hospital_data.db` locally the first time it starts.
+The module-selection dashboard opens in your browser after the server starts
+(or visit <http://127.0.0.1:8010>) to select the Hospital or Pharmacy module.
+On first visit, create a dashboard username and password. Both modules and their
+data endpoints require login; use **Log out** in the top-right corner when
+finished. The password is stored locally as a salted hash in
+`dashboard_auth.db`, and login sessions expire when the server restarts or
+after eight hours. Keep the dashboard on this computer and do not expose it to
+the public internet.
+The application creates `hospital_data.db` locally the first time it starts.
+The pharmacy API is started alongside the dashboard server on
+`127.0.0.1:8001`; do not start `pharmacy/server.py` separately while the
+combined server is running.
 
 `dev_server.py` watches Python and frontend files during local development.
 Changes to Python code restart the server automatically; changes to frontend
@@ -22,6 +32,16 @@ files reload the open dashboard automatically. Run `python server.py` instead
 if you do not want automatic reloads. To enable this after running the regular
 server, stop it once and launch `python dev_server.py`; subsequent code edits
 will reload automatically.
+
+## Project layout
+
+- `comparison/` contains the Hospital/Comparison Python services, dashboard
+  assets, and the comparison update utility.
+- `pharmacy/` contains the Pharmacy API server and its frontend assets.
+- `server.py` and `dev_server.py` are shared entry points that start and serve
+  both modules. `static/` contains the shared module selector and branding.
+- Local databases and report uploads remain in their existing locations; moving
+  source files does not move or delete that data.
 
 Raw admission, discharge, and service reports are stored under the local
 `uploads/raw_reports/` directory and combined into a separate dataset for the
