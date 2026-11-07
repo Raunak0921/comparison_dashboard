@@ -1184,25 +1184,6 @@ def _comparison_metric_rows(left_kpis, right_kpis, period_days=None):
             "changeValue": change,
             "kind": kind,
         })
-    days = list(period_days or [0, 0])
-    derived = [
-        ("IPD ARPP", "currency", lambda k, d: _ratio(k["ipd_revenue"], k["discharges"])),
-        ("Per day revenue", "currency", lambda k, d: _ratio(k["revenue"], d)),
-        ("Per day per patient charge", "currency",
-         lambda k, d: _ratio(k["ipd_revenue"], k["bed_days"])),
-    ]
-    for title, kind, calculate in derived:
-        first = calculate(left_kpis, days[0])
-        second = calculate(right_kpis, days[1])
-        change = backend.comparison_change(second, first)
-        result.append({
-            "label": title,
-            "first": first,
-            "second": second,
-            "change": backend.comparison_label(change),
-            "changeValue": change,
-            "kind": kind,
-        })
     return result
 
 
@@ -2658,6 +2639,33 @@ def rebuild_hospital_raw_reports(
                 })
 
         combined_hash = _combined_report_hash(selected_hospital, included_uploads)
+        archive_partitions = {}
+        if scraper_snapshot is not None:
+            previous_frame = database.load_hospital_data(
+                hospital_name=selected_hospital,
+                source_file="Combined raw reports",
+                include_archives=False,
+            )
+            previous_dates = backend.comparison_event_dates(previous_frame)
+            current_dates = backend.comparison_event_dates(merged_frame)
+            current_dates = current_dates.dropna()
+            if not current_dates.empty:
+                cutoff = current_dates.min().normalize()
+                scraper_snapshot["cutoff_date"] = cutoff.strftime("%Y-%m-%d")
+                if not previous_frame.empty:
+                    expiring = previous_dates.notna() & previous_dates.lt(cutoff)
+                    if expiring.any():
+                        expiring_rows = previous_frame.loc[expiring].copy()
+                        expiring_dates = previous_dates.loc[expiring].dt.strftime(
+                            "%Y-%m-%d"
+                        )
+                        for event_date, indexes in expiring_dates.groupby(
+                            expiring_dates
+                        ).groups.items():
+                            archive_partitions[event_date] = expiring_rows.loc[
+                                indexes
+                            ].copy()
+
         result = database.commit_report_upload_changes(
             selected_hospital,
             merged_frame,
@@ -2667,6 +2675,7 @@ def rebuild_hospital_raw_reports(
             include_change=include_change,
             report_stats=report_stats,
             scraper_snapshot=scraper_snapshot,
+            archive_partitions=archive_partitions,
         )
         result["combined_hash"] = combined_hash
         result["new_upload_count"] = sum(

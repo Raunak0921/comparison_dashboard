@@ -215,8 +215,9 @@ def clean_data(df):
         "Service Amount", "Service Final Amount", "Cash Due", "Credit Due", "Bed Days"
     ]
     for col in numeric_cols:
-        if col in df.columns:
-            df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0)
+        if col not in df.columns:
+            df[col] = 0
+        df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0)
 
     text_cols = [
         "Month", "Dept. Name", "Doctor Name", "Panel Name",

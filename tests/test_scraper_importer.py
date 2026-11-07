@@ -8,6 +8,7 @@ import unittest
 from http.server import ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
+from unittest.mock import patch
 
 import pandas as pd
 
@@ -44,20 +45,28 @@ class ScraperImporterTests(unittest.TestCase):
         scraper_importer.SCRAPER_FOLDER = self.original_scraper_folder
         self.temp_dir.cleanup()
 
-    def _write_batch(self, run_date, *, include_incremental_old=False):
+    def _write_batch(
+        self,
+        run_date,
+        *,
+        folder=None,
+        include_incremental_old=False,
+        old_date="2026-08-01",
+        new_date="2026-10-05",
+    ):
         admissions = [
-            ["OLD-1", "U-OLD", "2026-08-01", 100],
-            ["NEW-1", "U-NEW", "2026-10-05", 200],
+            ["OLD-1", "U-OLD", old_date, 100],
+            ["NEW-1", "U-NEW", new_date, 200],
         ]
         if include_incremental_old:
-            admissions.append(["OLD-2", "U-OLD-2", "2026-08-01", 150])
+            admissions.append(["OLD-2", "U-OLD-2", old_date, 150])
         discharge = [
-            ["OLD-1", "U-OLD", "2026-08-01", "2026-08-05", 100],
-            ["NEW-1", "U-NEW", "2026-10-05", "2026-10-10", 200],
+            ["OLD-1", "U-OLD", old_date, old_date, 100],
+            ["NEW-1", "U-NEW", new_date, new_date, 200],
         ]
         service = [
-            ["U-OLD", "Consultation", "2026-08-01", 50],
-            ["U-NEW", "Consultation", "2026-10-05", 75],
+            ["U-OLD", "Consultation", old_date, 50],
+            ["U-NEW", "Consultation", new_date, 75],
         ]
         reports = {
             "Admission": make_workbook(
@@ -72,10 +81,10 @@ class ScraperImporterTests(unittest.TestCase):
                 service,
             ),
         }
+        folder = Path(folder) if folder is not None else scraper_importer.SCRAPER_FOLDER
+        folder.mkdir(parents=True, exist_ok=True)
         for index, (kind, content) in enumerate(reports.items()):
-            file_path = scraper_importer.SCRAPER_FOLDER / (
-                f"{kind}_{run_date}_10-3{index}-00.xlsx"
-            )
+            file_path = folder / f"{kind}_{run_date}_10-3{index}-00.xlsx"
             file_path.write_bytes(content)
 
     def test_import_replaces_old_scraper_data_with_latest_complete_batch(self):
@@ -138,13 +147,13 @@ class ScraperImporterTests(unittest.TestCase):
 
         self.assertEqual(imported["sourceFilesProcessed"], 3)
         self.assertEqual(imported["sourceFilesRemoved"], 6)
-        self.assertEqual(imported["archived_rows"], 0)
+        self.assertEqual(imported["archived_rows"], 1)
         self.assertEqual(imported["rawReportsPruned"], 3)
-        self.assertEqual(len(complete), 7)
+        self.assertEqual(len(complete), 8)
         self.assertEqual(len(active), 7)
         self.assertNotIn("U-OLD-2", set(complete["UHID"]))
         self.assertIn("U-MANUAL", set(complete["UHID"]))
-        self.assertNotIn("ARCHIVED-OLD", set(all_hospitals["UHID"]))
+        self.assertIn("ARCHIVED-OLD", set(all_hospitals["UHID"]))
         self.assertTrue(
             complete["DOA"].fillna("").astype(str).str.contains("2026-08-01").any()
         )
@@ -153,7 +162,7 @@ class ScraperImporterTests(unittest.TestCase):
             "2026-08-01",
             set(backend.comparison_event_dates(comparison_dates).dt.strftime("%Y-%m-%d")),
         )
-        self.assertNotIn(
+        self.assertIn(
             "2025-12-01",
             set(backend.comparison_event_dates(comparison_dates).dt.strftime("%Y-%m-%d")),
         )
@@ -164,8 +173,13 @@ class ScraperImporterTests(unittest.TestCase):
         self.assertEqual(saved["record_count"], len(complete))
         self.assertEqual(len(database.list_report_uploads("NIMMS Hospital")), 4)
         self.assertEqual(list(scraper_importer.SCRAPER_FOLDER.glob("*.xlsx")), [])
-        self.assertEqual(database.list_scraper_archive_days("NIMMS Hospital"), [])
-        self.assertFalse(previous_archive_path.exists())
+        self.assertEqual(
+            [item["event_date"] for item in database.list_scraper_archive_days(
+                "NIMMS Hospital"
+            )],
+            ["2025-12-01"],
+        )
+        self.assertTrue(previous_archive_path.exists())
 
         for file_name, content in latest_files.items():
             (scraper_importer.SCRAPER_FOLDER / file_name).write_bytes(content)
@@ -176,9 +190,45 @@ class ScraperImporterTests(unittest.TestCase):
         )
 
         self.assertEqual(repeated_import["active_rows"], 7)
-        self.assertEqual(len(repeated_data), 7)
+        self.assertEqual(len(repeated_data), 8)
         self.assertEqual(len(database.list_report_uploads("NIMMS Hospital")), 4)
         self.assertEqual(list(scraper_importer.SCRAPER_FOLDER.glob("*.xlsx")), [])
+
+    def test_expired_scrape_days_are_archived_and_remain_in_dashboard(self):
+        self._write_batch("2026-10-22", old_date="2026-09-01")
+        scraper_importer.import_scraper_folder()
+
+        self._write_batch(
+            "2026-10-23",
+            old_date="2026-10-01",
+            new_date="2026-10-23",
+        )
+        imported = scraper_importer.import_scraper_folder()
+
+        archived_days = database.list_scraper_archive_days("NIMMS Hospital")
+        combined = database.load_hospital_data(
+            hospital_name="NIMMS Hospital",
+            source_file="Combined raw reports",
+        )
+        dashboard = dashboard_service.get_dashboard({
+            "hospital": "NIMMS Hospital",
+        })
+
+        self.assertGreater(imported["archived_rows"], 0)
+        self.assertEqual(
+            [item["event_date"] for item in archived_days],
+            ["2026-09-01"],
+        )
+        self.assertIn("U-OLD", set(combined["UHID"]))
+        self.assertTrue(
+            backend.comparison_event_dates(combined)
+            .dt.strftime("%Y-%m-%d")
+            .eq("2026-09-01")
+            .any()
+        )
+        self.assertTrue(dashboard["hasData"])
+        self.assertEqual(dashboard["recordCount"], len(combined))
+        self.assertGreater(dashboard["kpis"]["revenue"], 0)
 
     def test_incomplete_batch_is_rejected_without_deleting_source_files(self):
         self._write_batch("2026-10-24")
@@ -192,6 +242,21 @@ class ScraperImporterTests(unittest.TestCase):
         self.assertEqual(
             set(scraper_importer.SCRAPER_FOLDER.glob("*.xlsx")),
             set(remaining_files),
+        )
+
+    def test_import_keeps_newer_incomplete_scrape_files_for_retry(self):
+        self._write_batch("2026-10-24")
+        admission_path = next(scraper_importer.SCRAPER_FOLDER.glob("Admission_*.xlsx"))
+        future_path = scraper_importer.SCRAPER_FOLDER / (
+            "Admission_2026-10-25_10-30-00.xlsx"
+        )
+        future_path.write_bytes(admission_path.read_bytes())
+
+        scraper_importer.import_scraper_folder()
+
+        self.assertEqual(
+            list(scraper_importer.SCRAPER_FOLDER.glob("*.xlsx")),
+            [future_path],
         )
 
     def test_archive_snapshot_merges_new_rows_for_an_existing_day(self):
@@ -231,6 +296,37 @@ class ScraperImporterTests(unittest.TestCase):
             source_file="Combined raw reports",
         )
         self.assertEqual(set(archived["UHID"]), {"U-OLD-1", "U-OLD-2"})
+
+    def test_surya_scraper_import_is_isolated_from_nimms(self):
+        surya_folder = Path(self.temp_dir.name) / "surya-inbox"
+        self._write_batch("2026-10-22")
+        scraper_importer.import_scraper_folder()
+        self._write_batch("2026-10-23", folder=surya_folder)
+
+        imported = scraper_importer.import_scraper_folder(
+            surya_folder,
+            hospital_name="Surya Hospital",
+        )
+
+        self.assertEqual(imported["hospital"], "Surya Hospital")
+        self.assertEqual(imported["sourceFilesProcessed"], 3)
+        nimms_rows = database.load_hospital_data(
+            hospital_name="NIMMS Hospital",
+            source_file="Combined raw reports",
+        )
+        surya_rows = database.load_hospital_data(
+            hospital_name="Surya Hospital",
+            source_file="Combined raw reports",
+        )
+        self.assertEqual(set(nimms_rows["UHID"]), {"U-OLD", "U-NEW"})
+        self.assertEqual(set(surya_rows["UHID"]), {"U-OLD", "U-NEW"})
+        self.assertEqual(len(database.list_report_uploads("NIMMS Hospital")), 3)
+        self.assertEqual(len(database.list_report_uploads("Surya Hospital")), 3)
+        self.assertEqual(list(surya_folder.glob("*.xlsx")), [])
+
+    def test_scraper_import_rejects_unsupported_hospitals(self):
+        with self.assertRaisesRegex(ValueError, "available for NIMMS Hospital"):
+            scraper_importer.get_scraper_status(hospital_name="Unknown Hospital")
 
     def test_deleting_archive_dataset_removes_archive_files_and_state(self):
         old_row = pd.DataFrame([{
@@ -284,6 +380,38 @@ class ScraperImporterTests(unittest.TestCase):
             self.assertEqual(
                 list(scraper_importer.SCRAPER_FOLDER.glob("*.xlsx")), []
             )
+            surya_folder = Path(self.temp_dir.name) / "surya-inbox"
+            self._write_batch("2026-10-25", folder=surya_folder)
+            with patch.dict(
+                "os.environ",
+                {"SURYA_SCRAPER_FOLDER": str(surya_folder)},
+            ):
+                connection.request(
+                    "GET",
+                    "/api/scraper/status?hospitalName=Surya%20Hospital",
+                )
+                surya_status_response = connection.getresponse()
+                surya_status = json.loads(
+                    surya_status_response.read().decode("utf-8")
+                )
+                self.assertEqual(surya_status_response.status, 200)
+                self.assertEqual(surya_status["hospital"], "Surya Hospital")
+
+                connection.request(
+                    "POST",
+                    "/api/scraper/import",
+                    body=json.dumps({"hospitalName": "Surya Hospital"}),
+                    headers={"Content-Type": "application/json"},
+                )
+                surya_import_response = connection.getresponse()
+                surya_import = json.loads(
+                    surya_import_response.read().decode("utf-8")
+                )
+                self.assertEqual(surya_import_response.status, 200)
+                self.assertEqual(
+                    surya_import["result"]["hospital"],
+                    "Surya Hospital",
+                )
             connection.close()
         finally:
             httpd.shutdown()

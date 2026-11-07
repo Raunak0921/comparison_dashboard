@@ -4,7 +4,6 @@
   const usernameInput = document.getElementById("authUsername");
   const passwordInput = document.getElementById("authPassword");
   const authToggle = document.getElementById("authToggle");
-  const signedInAs = document.getElementById("signedInAs");
   const authTitle = document.getElementById("authTitle");
   const authDescription = document.getElementById("authDescription");
   const authSubmit = document.getElementById("authSubmit");
@@ -20,8 +19,6 @@
   const setAuthenticated = (username) => {
     const authenticated = Boolean(username);
     document.body.classList.toggle("authenticated", authenticated);
-    signedInAs.hidden = !authenticated;
-    signedInAs.textContent = authenticated ? `Signed in as ${username}` : "";
     authToggle.textContent = authenticated ? "Log out" : "Log in";
   };
 

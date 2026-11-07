@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import mimetypes
+import os
 import re
 import sqlite3
 from contextlib import contextmanager
@@ -17,7 +18,9 @@ from openpyxl import load_workbook
 
 ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "static"
-DB_PATH = Path.home() / "OneDrive" / "Desktop" / "pharmacy-analytics-dashboard" / "pharmacy.db"
+DB_PATH = Path(
+    os.environ.get("PHARMACY_DB_PATH") or ROOT.parent / "pharmacy.db"
+).expanduser().resolve()
 HOST = "127.0.0.1"
 PORT = 8001
 MAX_UPLOAD_SIZE = 50 * 1024 * 1024
@@ -99,6 +102,7 @@ def connect():
 
 
 def init_db():
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     with connect() as connection:
         connection.execute("PRAGMA journal_mode = WAL")
         connection.execute(

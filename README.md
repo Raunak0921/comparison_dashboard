@@ -22,6 +22,13 @@ finished. The password is stored locally as a salted hash in
 after eight hours. Keep the dashboard on this computer and do not expose it to
 the public internet.
 The application creates `hospital_data.db` locally the first time it starts.
+It also creates `pharmacy.db` beside the application on first start. Set
+`HOSPITAL_DB_PATH` or `PHARMACY_DB_PATH` to move either module's database;
+their parent directories are created automatically. Hospital report files are
+stored separately under `uploads/raw_reports/` by default; set
+`HOSPITAL_UPLOADS_DIR` to move that storage. Hospital and Pharmacy must use
+different database files, and startup stops with an explicit error if both
+database paths resolve to the same file.
 The pharmacy API is started alongside the dashboard server on
 `127.0.0.1:8001`; do not start `pharmacy/server.py` separately while the
 combined server is running.
@@ -59,24 +66,45 @@ all saved rows, including rows with outlier dates.
 
 ## NuvertOS scraper storage
 
-The existing Windows Task Scheduler task can continue running
-`website_data_scraper.py` at 10:30; do not create a second schedule. After all
-three NIMMS reports finish downloading, the script invokes the dashboard
-importer. This integration is for NIMMS only; Surya remains on the existing
-manual upload flow until its separate source is provided. The default
-dashboard path is
+The existing Windows Task Scheduler task can run `website_data_scraper.py`
+once at 10:30; no second schedule is needed. By default, each run scrapes
+NIMMS and then Surya sequentially. For each hospital it downloads Admission
+and Discharge reports for IPD and the Service report for OPD, then imports
+that hospital's complete report batch into its own dashboard dataset. Each
+hospital uses its own credentials and output folder. Put both credential
+pairs in the `.env` file next to `website_data_scraper.py`:
+
+```text
+SITE_USERNAME=...
+SITE_PASSWORD=...
+SURYA_SITE_USERNAME=...
+SURYA_SITE_PASSWORD=...
+```
+
+The default dashboard path is
 `C:\Users\ASUS\Downloads\rishu (2)\rishu`; set `DASHBOARD_APP_DIR` if the
-project is installed elsewhere. The scraper output folder defaults to
-`C:\Users\ASUS\Desktop\nvos_to_db`; set `DASHBOARD_SCRAPER_FOLDER` in both
-the dashboard and scheduled-task environments if that folder is moved.
+project is installed elsewhere. NIMMS reports default to
+`C:\Users\ASUS\Desktop\nvos_to_db`; Surya reports default to
+`C:\Users\ASUS\Desktop\ns to sdb`. Set `DASHBOARD_SCRAPER_FOLDER` or
+`SURYA_SCRAPER_FOLDER` in both the dashboard and scheduled-task environments
+if either folder is moved. A `SCRAPER_HOSPITAL` value explicitly set in the
+Windows/Task Scheduler environment runs only that hospital; a value in `.env`
+does not override the default both-hospitals run. The scraper uses headless
+Chrome by default so it can run unattended; set `SCRAPER_HEADLESS=0` only
+when running it interactively to watch the browser.
 
 The importer recognizes the timestamped Admission, Discharge, and Service
 workbooks and selects only the newest complete batch; other recognized files
-in the scraper folder are never imported. That batch replaces the previous
-scraper data and archived scraper rows, while separately uploaded reports are
-preserved. The workbooks are combined through the same report-combining path
-used by manual uploads. Recognized inbox workbooks are removed only after the
-replacement has been persisted successfully.
+in the scraper folder are never imported. That batch replaces the active
+scraper window while separately uploaded reports are preserved. When the
+window advances, dates that fall before the new window are saved in
+`uploads/raw_reports/scraper_archive/` as per-day Parquet files and remain part
+of dashboard charts and date filters. Existing archive days are retained and
+merged rather than discarded on later imports. The workbooks are combined
+through the same report-combining path used by manual uploads. Recognized inbox
+workbooks up through the imported batch date are removed only after the
+replacement and archive have been persisted successfully; newer files remain
+available for a later import.
 
 Scraper status, the latest complete batch, and the manual **Import reports**
 retry action are available inside **Manage data**. If an import fails, source

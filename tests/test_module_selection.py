@@ -10,6 +10,7 @@ from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 import auth
+import pandas as pd
 import server
 from comparison import database
 from pharmacy import server as pharmacy_server
@@ -65,6 +66,47 @@ class ModuleSelectionRouteTests(unittest.TestCase):
         self.assertIn('href="/pharmacy/"', page)
         self.assertIn("Hospital operations", page)
         self.assertIn("Pharmacy performance", page)
+        self.assertIn("Open hospital", page)
+        self.assertIn("Open pharmacy", page)
+        self.assertIn('<article class="module-card hospital-card">', page)
+        self.assertIn('<article class="module-card pharmacy-card">', page)
+        self.assertIn(
+            'class="module-link" href="/dashboard" aria-label="Open hospital dashboard"',
+            page,
+        )
+        self.assertIn(
+            'class="module-link" href="/pharmacy/" aria-label="Open pharmacy dashboard"',
+            page,
+        )
+        self.assertNotIn('target="_blank"', page)
+        self.assertNotIn('<a class="module-card', page)
+        self.assertNotIn("HOSPITAL MODULE", page)
+        self.assertNotIn("PHARMACY MODULE", page)
+        self.assertNotIn("For hospital operations teams", page)
+        self.assertNotIn("For pharmacy &amp; supply teams", page)
+        self.assertNotIn("What would you like to explore?", page)
+        self.assertNotIn("CHOOSE A WORKSPACE", page)
+        self.assertIn(
+            '<h1 class="page-tagline">One dashboard for <span>everyday decisions.</span></h1>',
+            page,
+        )
+        self.assertLess(page.index("</header>"), page.index('class="page-tagline"'))
+        self.assertLess(page.index('class="page-tagline"'), page.index('class="module-grid"'))
+        self.assertNotIn(
+            "Explore hospital operations and pharmacy performance",
+            page,
+        )
+        for removed_text in (
+            "VEDANSH MEDICARE · EXECUTIVE WORKSPACE",
+            "Select a dashboard to get started.",
+            "Select a module to get started",
+            "Signed in as Dashboard",
+            "VEDANSH MEDICARE PVT. LTD.",
+        ):
+            self.assertNotIn(removed_text, page)
+        self.assertNotIn('id="signedInAs"', page)
+        self.assertNotIn("YOUR WORKSPACE", page)
+        self.assertNotIn("Two focused dashboards", page)
         self.assertIn('id="authToggle"', page)
         self.assertIn('id="authDialog"', page)
         self.assertNotIn("LOCAL DASHBOARD", page)
@@ -75,11 +117,22 @@ class ModuleSelectionRouteTests(unittest.TestCase):
         self.assertIn("overflow: hidden", styles)
         self.assertIn("100svh", styles)
         self.assertIn("repeat(2, minmax(0, 1fr))", styles)
+        self.assertIn("height: calc(100svh - 68px)", styles)
+        self.assertIn(".page-tagline", styles)
+        self.assertIn("grid-template-rows: auto auto", styles)
+        self.assertNotIn(".brand-tagline", styles)
+        self.assertIn("grid-template-columns: minmax(0, 1fr)", styles)
+        self.assertIn(".module-link:focus-visible", styles)
+        self.assertIn(".module-card:hover .module-link", styles)
+        self.assertIn("margin: 17px 0 24px", styles)
+        self.assertIn("prefers-reduced-motion: reduce", styles)
 
         status, _, script = self.request("/assets/module-selector.js")
         self.assertEqual(status, 200)
         self.assertIn("/api/auth/status", script)
         self.assertIn("/api/dev/version", script)
+        self.assertNotIn("Signed in as", script)
+        self.assertNotIn("signedInAs", script)
 
     def test_module_assets_are_served_from_their_module_folders(self):
         status, _, body = self.request("/assets/dashboard.js")
@@ -123,6 +176,12 @@ class ModuleSelectionRouteTests(unittest.TestCase):
             httpd.server_close()
             thread.join(timeout=5)
 
+    def test_pharmacy_database_initialization_creates_parent_directory(self):
+        database_path = Path(self.temp_directory.name) / "nested" / "pharmacy.db"
+        with patch.object(pharmacy_server, "DB_PATH", database_path):
+            pharmacy_server.init_db()
+            self.assertTrue(database_path.is_file())
+
     def test_comparison_data_paths_remain_at_project_root(self):
         project_root = Path(server.ROOT)
         self.assertEqual(database.DATABASE_PATH, project_root / "hospital_data.db")
@@ -130,6 +189,76 @@ class ModuleSelectionRouteTests(unittest.TestCase):
             database.UPLOADS_DIR,
             project_root / "uploads" / "raw_reports",
         )
+
+    def test_module_databases_keep_records_and_tables_separate(self):
+        hospital_database = Path(self.temp_directory.name) / "hospital.db"
+        pharmacy_database = Path(self.temp_directory.name) / "pharmacy.db"
+        hospital_uploads = Path(self.temp_directory.name) / "hospital-uploads"
+        with (
+            patch.object(database, "DATABASE_PATH", hospital_database),
+            patch.object(database, "UPLOADS_DIR", hospital_uploads),
+            patch.object(pharmacy_server, "DB_PATH", pharmacy_database),
+        ):
+            server.validate_module_storage_isolation()
+            database.init_database()
+            pharmacy_server.init_db()
+            database.save_hospital_data(
+                pd.DataFrame([{"UHID": "HOSPITAL-ONLY"}]),
+                "Isolation Test Hospital",
+                "hospital.xlsx",
+                b"hospital-only-report",
+            )
+            with pharmacy_server.connect() as connection:
+                connection.execute(
+                    """
+                    INSERT INTO uploads (
+                        hospital, pharmacy, report_type, filename, sha256, row_count
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        "Surya Hospital",
+                        "IPD",
+                        "sales",
+                        "pharmacy.xlsx",
+                        "pharmacy-only-hash",
+                        1,
+                    ),
+                )
+
+            hospital_rows = database.load_all_hospital_data()
+            self.assertEqual(set(hospital_rows["UHID"]), {"HOSPITAL-ONLY"})
+            with pharmacy_server.connect() as connection:
+                pharmacy_uploads = connection.execute(
+                    "SELECT filename FROM uploads"
+                ).fetchall()
+                pharmacy_tables = {
+                    row["name"] for row in connection.execute(
+                        "SELECT name FROM sqlite_master WHERE type = 'table'"
+                    )
+                }
+            self.assertEqual(
+                [row["filename"] for row in pharmacy_uploads],
+                ["pharmacy.xlsx"],
+            )
+            self.assertNotIn("hospital_data", pharmacy_tables)
+
+            with database._connect() as connection:
+                hospital_tables = {
+                    row["name"] for row in connection.execute(
+                        "SELECT name FROM sqlite_master WHERE type = 'table'"
+                    )
+                }
+            self.assertIn("hospital_data", hospital_tables)
+            self.assertNotIn("uploads", hospital_tables)
+
+    def test_startup_rejects_shared_module_database_path(self):
+        shared_database = Path(self.temp_directory.name) / "shared.db"
+        with (
+            patch.object(database, "DATABASE_PATH", shared_database),
+            patch.object(pharmacy_server, "DB_PATH", shared_database),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "separate database files"):
+                server.validate_module_storage_isolation()
 
     def test_development_reload_status_is_quiet_when_disabled(self):
         with patch.dict(os.environ, {"DASHBOARD_DEV_RELOAD": ""}):
@@ -163,8 +292,24 @@ class ModuleSelectionRouteTests(unittest.TestCase):
 
         for path in ("/dashboard", "/pharmacy/"):
             with self.subTest(authenticated_path=path):
-                status, _, _ = self.request(path, cookie=cookie)
+                status, _, page = self.request(path, cookie=cookie)
                 self.assertEqual(status, 200)
+                if path == "/dashboard":
+                    for removed_text in (
+                        "HOSPITAL PERFORMANCE",
+                        "Hospital operations",
+                        "A clear view of revenue, patient activity, services, and performance trends.",
+                        "EXECUTIVE VIEW",
+                    ):
+                        self.assertNotIn(removed_text, page)
+                else:
+                    for removed_text in (
+                        "PHARMACY PERFORMANCE",
+                        "Pharmacy overview",
+                        "Explore sales, collections, purchasing activity, and supplier trends across facilities.",
+                        "EXECUTIVE VIEW",
+                    ):
+                        self.assertNotIn(removed_text, page)
 
     def test_first_run_setup_login_and_logout(self):
         status, _, body = self.request("/api/auth/status")

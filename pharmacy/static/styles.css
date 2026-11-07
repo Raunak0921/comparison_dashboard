@@ -425,12 +425,6 @@ body { background: linear-gradient(180deg, #f5f8f9 0%, #edf3f5 100%); }
 .topbar-actions .button-secondary { min-height: 34px; border-radius: 8px; font-size: 11px; }
 .page { width: min(1600px, calc(100% - 48px)); margin-top: 20px; gap: 15px; }
 .page > * { min-width: 0; max-width: 100%; }
-.module-intro { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin: 0 0 2px; padding: 2px 2px 4px; }
-.module-intro .eyebrow { margin-bottom: 4px; color: #16877f; font-size: 9px; }
-.module-intro h2 { margin: 0; color: #12324a; font-size: clamp(22px, 2vw, 29px); font-weight: 720; letter-spacing: -.04em; }
-.module-intro p:not(.eyebrow) { margin: 5px 0 0; color: #637886; font-size: 12px; }
-.module-intro-badge { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 8px; padding: 8px 11px; border: 1px solid #dbe9e6; border-radius: 999px; color: #476b6b; background: #f6fbfa; font-size: 9px; font-weight: 800; letter-spacing: .1em; }
-.module-intro-badge i { width: 6px; height: 6px; border-radius: 50%; background: #1a9a78; box-shadow: 0 0 0 3px #1a9a7818; }
 .panel, .metric-card { border-color: #e1e9eb; border-radius: 13px; box-shadow: 0 5px 18px rgba(24,53,75,.045); }
 .panel { padding: 17px 19px; }
 .section-heading { margin-bottom: 12px; }
@@ -476,10 +470,6 @@ td { color: #526b7c; font-size: 11px; }
   .module-nav { flex: 1 1 100%; flex-wrap: wrap; gap: 3px; padding: 3px; overflow: visible; }
   .topbar .module-tab, .module-home-tab { flex: 1 1 calc(50% - 6px); min-height: 31px; justify-content: center; padding: 0 6px; font-size: 9px; text-align: center; white-space: normal; }
   .page { width: calc(100% - 24px); margin-top: 13px; gap: 11px; }
-  .module-intro { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 8px; }
-  .module-intro h2 { font-size: 22px; }
-  .module-intro p:not(.eyebrow) { max-width: 275px; font-size: 11px; line-height: 1.45; }
-  .module-intro-badge { gap: 6px; padding: 7px 8px; font-size: 8px; }
   .panel { padding: 13px; }
   .filters-panel { padding: 13px; }
   .metric-grid { gap: 8px; }

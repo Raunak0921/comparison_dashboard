@@ -317,6 +317,9 @@ async function initialize() {
     addOptions($("#upload-hospital-select"), DASHBOARD_HOSPITALS, {
       selected: "NIMMS Hospital",
     });
+    addOptions($("#scraper-hospital-select"), ["NIMMS Hospital", "Surya Hospital"], {
+      selected: "NIMMS Hospital",
+    });
     addOptions($("#comparison-hospital"), ["All Hospitals", ...hospitalOptions], {
       selected: "All Hospitals",
     });
@@ -348,6 +351,7 @@ function bindEvents() {
     await loadDashboard();
   });
   $("#upload-hospital-select").addEventListener("change", loadUploads);
+  $("#scraper-hospital-select").addEventListener("change", loadScraperStatus);
   $("#upload-management").addEventListener("toggle", () => {
     if ($("#upload-management").open) {
       loadScraperStatus();
@@ -762,7 +766,7 @@ function renderScraperStatus(status) {
   const archive = status.archive || {};
   $("#scraper-archive-status").textContent = archive.days
     ? `${number(archive.rows)} older rows archived across ${number(archive.days)} day(s)${archive.from && archive.to ? ` · ${dateText(archive.from)} to ${dateText(archive.to)}` : ""}.`
-    : "Only the latest scraper batch is kept; no older scraper data is archived.";
+    : "No expired scraper dates have been archived yet.";
   importButton.disabled = !status.ready || !status.needsImport;
   importButton.textContent = status.ready && !status.needsImport
     ? "Up to date"
@@ -771,7 +775,10 @@ function renderScraperStatus(status) {
 
 async function loadScraperStatus() {
   try {
-    const status = await request("/api/scraper/status");
+    const hospital = $("#scraper-hospital-select").value;
+    const status = await request(
+      `/api/scraper/status?hospitalName=${encodeURIComponent(hospital)}`,
+    );
     renderScraperStatus(status);
   } catch (error) {
     $("#scraper-status").textContent = `Could not check scraper reports: ${error.message}`;
@@ -783,18 +790,23 @@ async function loadScraperStatus() {
 async function importScraperReports() {
   const button = $("#scraper-import");
   if (button.disabled) return;
+  const hospital = $("#scraper-hospital-select").value;
   button.disabled = true;
   button.textContent = "Importing…";
-  $("#scraper-status").textContent = "Importing scraper reports and preparing the archive…";
+  $("#scraper-status").textContent = `Importing ${hospital} reports and preparing the archive…`;
   let importComplete = false;
   try {
-    const response = await request("/api/scraper/import", { method: "POST" });
+    const response = await request("/api/scraper/import", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ hospitalName: hospital }),
+    });
     const result = response.result;
     importComplete = true;
     toast(
-      `Imported ${number(result.active_rows)} latest-batch rows and removed ${number(result.rawReportsPruned)} previous scraper report(s).`,
+      `Imported ${number(result.active_rows)} latest-batch rows, archived ${number(result.archived_rows)} older rows, and removed ${number(result.rawReportsPruned)} previous scraper report(s).`,
     );
-    await refreshOptions("NIMMS Hospital");
+    await refreshOptions(hospital);
     await loadScraperStatus();
   } catch (error) {
     $("#scraper-status").textContent = importComplete
@@ -2317,25 +2329,26 @@ function comparisonKpiMetric(data, metricLabel) {
   return metric;
 }
 
+function comparisonPeriodLabel(data, index) {
+  const range = data.periodRanges?.[index];
+  if ($("#comparison-mode")?.value !== "Last Months"
+    || !Array.isArray(range) || range.length < 2) return data.labels[index];
+  const [start, end] = range.map((date) => new Date(`${date}T00:00:00`));
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return data.labels[index];
+  const month = (date) => date.toLocaleDateString("en-US", { month: "short" });
+  const startMonth = month(start);
+  const endMonth = month(end);
+  if (start.getFullYear() === end.getFullYear()) {
+    return start.getMonth() === end.getMonth()
+      ? `${startMonth} ${start.getFullYear()}`
+      : `${startMonth}–${endMonth} ${end.getFullYear()}`;
+  }
+  return `${startMonth} ${start.getFullYear()}–${endMonth} ${end.getFullYear()}`;
+}
+
 function renderComparisonKpis(data) {
   const grid = $("#comparison-kpis");
   grid.replaceChildren();
-  const compactPeriodLabel = (index) => {
-    const range = data.periodRanges?.[index];
-    if ($("#comparison-mode")?.value !== "Last Months"
-      || !Array.isArray(range) || range.length < 2) return data.labels[index];
-    const [start, end] = range.map((date) => new Date(`${date}T00:00:00`));
-    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return data.labels[index];
-    const month = (date) => date.toLocaleDateString("en-US", { month: "short" });
-    const startMonth = month(start);
-    const endMonth = month(end);
-    if (start.getFullYear() === end.getFullYear()) {
-      return start.getMonth() === end.getMonth()
-        ? `${startMonth} ${start.getFullYear()}`
-        : `${startMonth}–${endMonth} ${end.getFullYear()}`;
-    }
-    return `${startMonth} ${start.getFullYear()}–${endMonth} ${end.getFullYear()}`;
-  };
   COMPARISON_KPI_ORDER.forEach(([metricLabel, displayLabel]) => {
     const metric = comparisonKpiMetric(data, metricLabel);
     if (!metric) return;
@@ -2352,7 +2365,7 @@ function renderComparisonKpis(data) {
       const item = document.createElement("div");
       item.className = "comparison-value";
       const period = document.createElement("span");
-      period.textContent = compactPeriodLabel(index);
+      period.textContent = comparisonPeriodLabel(data, index);
       period.title = data.labels[index];
       const value = document.createElement("strong");
       value.textContent = comparisonValue(metricValue, metric.kind);
@@ -2369,6 +2382,23 @@ function renderComparisonKpis(data) {
       card.append(change);
     }
     grid.append(card);
+  });
+}
+
+function renderComparisonPeriodLegend(data) {
+  const legend = $("#comparison-chart-legend");
+  if (!legend) return;
+  legend.replaceChildren();
+  (data.labels || []).slice(0, COMPARISON_SERIES_KEYS.length).forEach((_, index) => {
+    const item = document.createElement("span");
+    item.className = "comparison-chart-legend-item";
+    const dot = document.createElement("i");
+    dot.className = `comparison-chart-legend-dot ${COMPARISON_SERIES_KEYS[index]}`;
+    dot.setAttribute("aria-hidden", "true");
+    const label = document.createElement("span");
+    label.textContent = comparisonPeriodLabel(data, index);
+    item.append(dot, label);
+    legend.append(item);
   });
 }
 
@@ -2863,6 +2893,9 @@ function renderComparisonTrendTables(data) {
   const labels = data.labels || [];
   const lastIndex = labels.length - 1;
   const trends = data.trends || {};
+  const monthWindowComparison = $("#comparison-mode")?.value === "Last Months"
+    && labels.length === 2;
+  const previousWindowStart = data.periodRanges?.[0]?.[0];
   const periodSummary = $("#comparison-mode")?.value === "Period"
     && labels.length === 3;
   const items = [
@@ -2882,10 +2915,15 @@ function renderComparisonTrendTables(data) {
 
   const buildTable = (firstHeading, rows, format, totals) => {
     const table = document.createElement("table");
-    table.className = "comparison-trend-table";
+    table.className = monthWindowComparison
+      ? "comparison-trend-table comparison-month-window-table"
+      : "comparison-trend-table";
     const head = document.createElement("thead");
     const headRow = document.createElement("tr");
-    [firstHeading, ...labels, "Change"].forEach((text) => {
+    const columnLabels = monthWindowComparison
+      ? ["Month", "Previous", "Selected", "Change"]
+      : [firstHeading, ...labels, "Change"];
+    columnLabels.forEach((text) => {
       const th = document.createElement("th");
       th.textContent = text;
       headRow.append(th);
@@ -2910,8 +2948,20 @@ function renderComparisonTrendTables(data) {
       tr.append(td);
       parent.append(tr);
     };
-    rows.forEach((row) => {
-      addRow(body, row.label, labels.map((_, index) => Number(row[COMPARISON_SERIES_KEYS[index]]) || 0));
+    rows.forEach((row, rowIndex) => {
+      let rowLabel = row.label;
+      if (monthWindowComparison && previousWindowStart) {
+        const previousMonth = new Date(`${previousWindowStart}T00:00:00`);
+        if (!Number.isNaN(previousMonth.getTime())) {
+          previousMonth.setMonth(previousMonth.getMonth() + rowIndex);
+          const previousLabel = new Intl.DateTimeFormat("en-US", {
+            month: "short",
+            year: "numeric",
+          }).format(previousMonth).toUpperCase();
+          rowLabel = `${previousLabel} VS ${row.label.toUpperCase()}`;
+        }
+      }
+      addRow(body, rowLabel, labels.map((_, index) => Number(row[COMPARISON_SERIES_KEYS[index]]) || 0));
     });
     table.append(head, body);
     if (totals) {
@@ -2930,6 +2980,13 @@ function renderComparisonTrendTables(data) {
       ? (trend?.title || fallback).replace(/ trend by (day|month|period)$/i, " totals by billing period")
       : trend?.title || fallback;
     card.append(title);
+    if (monthWindowComparison) {
+      const periodNote = document.createElement("p");
+      periodNote.className = "comparison-trend-period-note";
+      periodNote.textContent =
+        `Previous period: ${labels[0]}  ·  Selected period: ${labels[1]}`;
+      card.append(periodNote);
+    }
     const rows = trend?.rows || [];
     if (!trend || !rows.length) {
       const note = document.createElement("p");
@@ -3095,6 +3152,7 @@ function scheduleComparisonChart() {
     const data = state.comparisonData;
     if (!data || $("#comparison-view").classList.contains("is-hidden")) return;
     const labels = data.labels || ["Period 1", "Period 2"];
+    renderComparisonPeriodLegend(data);
     const series = labels.map((label, index) => ({
       key: COMPARISON_SERIES_KEYS[index],
       label,

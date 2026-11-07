@@ -8,15 +8,73 @@ import threading
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-import database
-import dashboard_service
-
+try:
+    from comparison import database, dashboard_service
+except ImportError:  # compatibility for older single-folder layouts
+    import database
+    import dashboard_service
 
 HOSPITAL_NAME = "NIMMS Hospital"
-DEFAULT_SCRAPER_FOLDER = Path(r"C:\Users\ASUS\Desktop\nvos_to_db")
-SCRAPER_FOLDER = Path(os.environ.get(
-    "DASHBOARD_SCRAPER_FOLDER", str(DEFAULT_SCRAPER_FOLDER)
-))
+SUPPORTED_HOSPITALS = ("NIMMS Hospital", "Surya Hospital")
+PROJECT_ROOT = Path(__file__).resolve().parent
+DEFAULT_SCRAPER_FOLDER = Path.home() / "Desktop" / "nvos_to_db"
+DEFAULT_SURYA_SCRAPER_FOLDER = Path.home() / "Desktop" / "ns to sdb"
+
+
+def _normalize_hospital_name(hospital_name):
+    normalized = str(hospital_name or HOSPITAL_NAME).strip().casefold()
+    for supported_hospital in SUPPORTED_HOSPITALS:
+        if normalized == supported_hospital.casefold():
+            return supported_hospital
+    raise ValueError(
+        "Scraper imports are available for NIMMS Hospital and Surya Hospital."
+    )
+
+
+def _default_scraper_folder_candidates(hospital_name):
+    env_name = (
+        "DASHBOARD_SCRAPER_FOLDER"
+        if hospital_name == "NIMMS Hospital"
+        else "SURYA_SCRAPER_FOLDER"
+    )
+    env_value = os.environ.get(env_name)
+    if env_value:
+        yield Path(env_value).expanduser()
+
+    if hospital_name == "Surya Hospital":
+        yield DEFAULT_SURYA_SCRAPER_FOLDER
+        return
+
+    yield Path.home() / "Desktop" / "nvos_to_db"
+    yield Path.home() / "Downloads" / "nvos_to_db"
+    yield PROJECT_ROOT / "nvos_to_db"
+    yield PROJECT_ROOT / "scraper_uploads"
+    yield PROJECT_ROOT / "downloads" / "nvos_to_db"
+    yield DEFAULT_SCRAPER_FOLDER
+
+
+def _resolve_scraper_folder(hospital_name):
+    if hospital_name == "Surya Hospital":
+        env_value = os.environ.get("SURYA_SCRAPER_FOLDER")
+        if env_value:
+            return Path(env_value).expanduser().resolve()
+        return DEFAULT_SURYA_SCRAPER_FOLDER.expanduser().resolve()
+
+    seen = set()
+    for candidate in _default_scraper_folder_candidates(hospital_name):
+        if not candidate:
+            continue
+        resolved = candidate.expanduser().resolve()
+        key = str(resolved)
+        if key in seen:
+            continue
+        seen.add(key)
+        if resolved.exists() and resolved.is_dir():
+            return resolved
+    return DEFAULT_SCRAPER_FOLDER.expanduser().resolve()
+
+
+SCRAPER_FOLDER = _resolve_scraper_folder(HOSPITAL_NAME)
 REPORT_PATTERN = re.compile(
     r"^(Admission|Discharge|Service)_(\d{4}-\d{2}-\d{2})_"
     r"(\d{2}-\d{2}-\d{2})\.xlsx$",
@@ -76,18 +134,25 @@ def _latest_complete_batch(files):
     return []
 
 
-def _uploaded_hashes():
+def _uploaded_hashes(hospital_name):
     return {
         item["content_hash"]
-        for item in database.list_report_uploads(HOSPITAL_NAME)
+        for item in database.list_report_uploads(hospital_name)
     }
 
 
-def get_scraper_status(folder=None):
-    folder = Path(folder) if folder is not None else SCRAPER_FOLDER
+def _folder_for_hospital(hospital_name):
+    if hospital_name == HOSPITAL_NAME:
+        return SCRAPER_FOLDER
+    return _resolve_scraper_folder(hospital_name)
+
+
+def get_scraper_status(folder=None, hospital_name=HOSPITAL_NAME):
+    hospital_name = _normalize_hospital_name(hospital_name)
+    folder = Path(folder) if folder is not None else _folder_for_hospital(hospital_name)
     files = _report_files(folder)
     batch = _latest_complete_batch(files)
-    known_hashes = _uploaded_hashes()
+    known_hashes = _uploaded_hashes(hospital_name)
     batch_hashes = [
         hashlib.sha256(item["path"].read_bytes()).hexdigest()
         for item in batch
@@ -95,8 +160,8 @@ def get_scraper_status(folder=None):
     pending_count = sum(
         content_hash not in known_hashes for content_hash in batch_hashes
     )
-    state = database.get_scraper_import_state(HOSPITAL_NAME)
-    archive_days = database.list_scraper_archive_days(HOSPITAL_NAME)
+    state = database.get_scraper_import_state(hospital_name)
+    archive_days = database.list_scraper_archive_days(hospital_name)
     candidate_date = batch[0]["run_date"] if batch else None
     needs_import = bool(batch) and (
         bool(pending_count)
@@ -105,7 +170,7 @@ def get_scraper_status(folder=None):
         or bool(files)
     )
     return {
-        "hospital": HOSPITAL_NAME,
+        "hospital": hospital_name,
         "folder": str(folder),
         "folderExists": folder.is_dir(),
         "reportFileCount": len(files),
@@ -134,18 +199,20 @@ def get_scraper_status(folder=None):
     }
 
 
-def import_scraper_folder(folder=None):
+def import_scraper_folder(folder=None, hospital_name=HOSPITAL_NAME):
+    hospital_name = _normalize_hospital_name(hospital_name)
     if not _IMPORT_LOCK.acquire(blocking=False):
         raise ValueError("A scraper import is already running.")
     try:
         return _import_scraper_folder(
-            Path(folder) if folder is not None else SCRAPER_FOLDER
+            Path(folder) if folder is not None else _folder_for_hospital(hospital_name),
+            hospital_name,
         )
     finally:
         _IMPORT_LOCK.release()
 
 
-def _import_scraper_folder(folder):
+def _import_scraper_folder(folder, hospital_name):
     files = _report_files(folder)
     if not files:
         raise ValueError(f"No scraper Excel reports were found in {folder}.")
@@ -167,7 +234,7 @@ def _import_scraper_folder(folder):
     source_file_names = [item["file_name"] for item in batch]
     stale_upload_ids = [
         upload["upload_id"]
-        for upload in database.list_report_uploads(HOSPITAL_NAME)
+        for upload in database.list_report_uploads(hospital_name)
         if REPORT_PATTERN.fullmatch(upload["file_name"])
         and (upload["file_name"], upload["content_hash"]) not in latest_reports
     ]
@@ -180,7 +247,7 @@ def _import_scraper_folder(folder):
         for item, (_, file_bytes) in zip(batch, source_files)
     ]
     rebuild_result = dashboard_service.rebuild_hospital_raw_reports(
-        HOSPITAL_NAME,
+        hospital_name,
         uploads_to_add=uploads_to_add,
         upload_ids_to_delete=stale_upload_ids,
         scraper_snapshot={
@@ -193,6 +260,8 @@ def _import_scraper_folder(folder):
     cleanup_warnings = list(rebuild_result["cleanup_warnings"])
     removed_files = 0
     for item in files:
+        if item["run_date"] > as_of_date.isoformat():
+            continue
         try:
             item["path"].unlink()
             removed_files += 1
@@ -202,10 +271,11 @@ def _import_scraper_folder(folder):
             )
     dashboard_service._invalidate_data_caches()
     return {
+        "hospital": hospital_name,
         "dataset_id": rebuild_result["dataset_id"],
         "active_rows": rebuild_result["record_count"],
-        "archived_rows": 0,
-        "archived_days_added": 0,
+        "archived_rows": rebuild_result["archived_rows"],
+        "archived_days_added": rebuild_result["archived_days_added"],
         "imported_at": rebuild_result["imported_at"],
         "sourceFiles": source_file_names,
         "sourceFilesProcessed": len(source_files),

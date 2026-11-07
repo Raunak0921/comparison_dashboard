@@ -71,6 +71,30 @@ class WebDashboardServiceTests(unittest.TestCase):
 
         self.assertEqual(consultations["UHID"].tolist(), ["U1"])
 
+    def test_dashboard_handles_reports_without_optional_financial_columns(self):
+        incomplete_report = pd.DataFrame([{
+            "DOA": "05/01/2025",
+            "DOD": "08/01/2025",
+            "Type": "Discharge",
+            "Service Final Amount": 1000,
+            "UHID": "U5",
+        }])
+        database.save_hospital_data(
+            incomplete_report,
+            "NIMMS Hospital",
+            "nimms-incomplete.xlsx",
+            b"nimms-incomplete",
+        )
+
+        dashboard = dashboard_service.get_dashboard(
+            {"hospital": "NIMMS Hospital"}
+        )
+
+        self.assertTrue(dashboard["hasData"])
+        self.assertEqual(dashboard["kpis"]["cash_due"], 0)
+        self.assertEqual(dashboard["kpis"]["credit_due"], 0)
+        self.assertEqual(dashboard["kpis"]["bed_days"], 0)
+
     def test_opd_consultation_filter_falls_back_to_service_name_without_service_type(self):
         frame = pd.DataFrame([
             {"Type": "OPD", "Service Name": "Gastro Consultation", "UHID": "U1"},

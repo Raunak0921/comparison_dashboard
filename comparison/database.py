@@ -16,10 +16,15 @@ import pandas as pd
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DATABASE_PATH = PROJECT_ROOT / "hospital_data.db"
+DATABASE_PATH = Path(
+    os.environ.get("HOSPITAL_DB_PATH") or PROJECT_ROOT / "hospital_data.db"
+).expanduser().resolve()
 _INITIALIZED_DATABASES = set()
 _DATABASE_INITIALIZATION_LOCK = threading.Lock()
-UPLOADS_DIR = PROJECT_ROOT / "uploads" / "raw_reports"
+UPLOADS_DIR = Path(
+    os.environ.get("HOSPITAL_UPLOADS_DIR")
+    or PROJECT_ROOT / "uploads" / "raw_reports"
+).expanduser().resolve()
 BASE_COLUMNS = [
     "id",
     "hospital_name",
@@ -721,6 +726,7 @@ def commit_report_upload_changes(
     include_change=None,
     report_stats=(),
     scraper_snapshot=None,
+    archive_partitions=(),
 ):
     """Persist report-file changes and replace only this hospital's raw dataset."""
     if not hospital_name:
@@ -740,6 +746,11 @@ def commit_report_upload_changes(
     added_uploads = []
     dataset_id = raw_dataset_id(hospital_name)
     upload_date = datetime.now(timezone.utc).isoformat()
+    prepared_archives = []
+    if scraper_snapshot is not None:
+        prepared_archives, created_paths = _prepare_scraper_archive_files(
+            hospital_name, archive_partitions
+        )
 
     with _connect() as connection:
         try:
@@ -845,33 +856,61 @@ def commit_report_upload_changes(
                 upload_date,
             )
             if scraper_snapshot is not None:
-                deleted_archive_paths = [
-                    _archive_storage_path(row["storage_path"])
-                    for row in connection.execute(
+                for archive in prepared_archives:
+                    previous = connection.execute(
                         """
                         SELECT storage_path FROM scraper_archive_days
-                        WHERE hospital_name = ?
+                        WHERE hospital_name = ? AND event_date = ?
                         """,
-                        (hospital_name,),
-                    ).fetchall()
-                ]
-                connection.execute(
-                    "DELETE FROM scraper_archive_days WHERE hospital_name = ?",
+                        (hospital_name, archive["event_date"]),
+                    ).fetchone()
+                    if previous:
+                        deleted_archive_paths.append(
+                            _archive_storage_path(previous["storage_path"])
+                        )
+                    connection.execute(
+                        """
+                        INSERT INTO scraper_archive_days (
+                            hospital_name, event_date, dataset_id, storage_path,
+                            content_hash, row_count, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(hospital_name, event_date) DO UPDATE SET
+                            dataset_id = excluded.dataset_id,
+                            storage_path = excluded.storage_path,
+                            content_hash = excluded.content_hash,
+                            row_count = excluded.row_count,
+                            updated_at = excluded.updated_at
+                        """,
+                        (
+                            hospital_name,
+                            archive["event_date"],
+                            dataset_id,
+                            archive["storage_path"],
+                            archive["content_hash"],
+                            archive["row_count"],
+                            upload_date,
+                        ),
+                    )
+                archived_count = connection.execute(
+                    """
+                    SELECT COALESCE(SUM(row_count), 0)
+                    FROM scraper_archive_days WHERE hospital_name = ?
+                    """,
                     (hospital_name,),
-                )
+                ).fetchone()[0]
                 connection.execute(
                     """
                     INSERT INTO scraper_import_state (
                         hospital_name, as_of_date, cutoff_date, imported_at,
                         source_files, active_row_count, archived_row_count
-                    ) VALUES (?, ?, ?, ?, ?, ?, 0)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(hospital_name) DO UPDATE SET
                         as_of_date = excluded.as_of_date,
                         cutoff_date = excluded.cutoff_date,
                         imported_at = excluded.imported_at,
                         source_files = excluded.source_files,
                         active_row_count = excluded.active_row_count,
-                        archived_row_count = 0
+                        archived_row_count = excluded.archived_row_count
                     """,
                     (
                         hospital_name,
@@ -883,6 +922,7 @@ def commit_report_upload_changes(
                             ensure_ascii=True,
                         ),
                         merged_count,
+                        int(archived_count),
                     ),
                 )
             connection.commit()
@@ -902,8 +942,25 @@ def commit_report_upload_changes(
             ).fetchall()
         }
     cleanup_warnings = []
-    for path in deleted_paths + deleted_archive_paths:
+    retained_archive_paths = set()
+    if deleted_archive_paths:
+        with _connect() as connection:
+            retained_archive_paths = {
+                _archive_storage_path(row["storage_path"])
+                for row in connection.execute(
+                    "SELECT storage_path FROM scraper_archive_days"
+                ).fetchall()
+            }
+    for path in deleted_paths:
         if path in retained_report_paths:
+            continue
+        try:
+            if path.exists():
+                path.unlink()
+        except OSError as error:
+            cleanup_warnings.append(str(error))
+    for path in deleted_archive_paths:
+        if path in retained_archive_paths:
             continue
         try:
             if path.exists():
@@ -913,6 +970,8 @@ def commit_report_upload_changes(
     return {
         "dataset_id": dataset_id,
         "record_count": merged_count,
+        "archived_rows": int(archived_count) if scraper_snapshot is not None else 0,
+        "archived_days_added": len(prepared_archives),
         "uploads": added_uploads,
         "deleted": bool(upload_ids_to_delete),
         "deleted_upload_count": len(upload_ids_to_delete),
@@ -1021,6 +1080,91 @@ def _archive_storage_path(storage_path):
     if relative.is_absolute() or not path.is_relative_to(root):
         raise ValueError("The scraper archive path is invalid.")
     return path
+
+
+def _prepare_scraper_archive_files(hospital_name, archive_partitions):
+    hospital_key = hashlib.sha256(
+        hospital_name.strip().casefold().encode("utf-8")
+    ).hexdigest()
+    archive_root = UPLOADS_DIR / "scraper_archive"
+    created_paths = []
+    prepared_archives = []
+    try:
+        for event_date, frame in sorted(archive_partitions.items()):
+            if frame.empty:
+                continue
+            try:
+                parsed_date = datetime.strptime(event_date, "%Y-%m-%d")
+            except (TypeError, ValueError) as error:
+                raise ValueError("A scraper archive date is invalid.") from error
+            if parsed_date.strftime("%Y-%m-%d") != event_date:
+                raise ValueError("A scraper archive date is invalid.")
+
+            folder = Path(hospital_key) / event_date[:4] / event_date[5:7]
+            folder_path = archive_root / folder
+            folder_path.mkdir(parents=True, exist_ok=True)
+            temporary_path = None
+            try:
+                with _connect() as connection:
+                    previous = connection.execute(
+                        """
+                        SELECT storage_path FROM scraper_archive_days
+                        WHERE hospital_name = ? AND event_date = ?
+                        """,
+                        (hospital_name, event_date),
+                    ).fetchone()
+                archive_frame = frame
+                if previous:
+                    previous_frame = pd.read_parquet(
+                        _archive_storage_path(previous["storage_path"])
+                    )
+                    archive_frame = pd.concat(
+                        [previous_frame, frame], ignore_index=True, sort=False
+                    ).drop_duplicates(ignore_index=True)
+
+                with tempfile.NamedTemporaryFile(
+                    mode="wb",
+                    dir=folder_path,
+                    prefix=event_date + ".",
+                    suffix=".tmp",
+                    delete=False,
+                ) as temporary:
+                    temporary_path = Path(temporary.name)
+                archive_frame.to_parquet(
+                    temporary_path, index=False, compression="zstd"
+                )
+                content_hash = hashlib.sha256(
+                    temporary_path.read_bytes()
+                ).hexdigest()
+                relative_path = (
+                    folder / f"{event_date}-{content_hash}.parquet"
+                ).as_posix()
+                target = _archive_storage_path(relative_path)
+                if target.exists():
+                    if hashlib.sha256(target.read_bytes()).hexdigest() != content_hash:
+                        raise OSError(
+                            "Stored scraper archive does not match its hash."
+                        )
+                    temporary_path.unlink()
+                else:
+                    os.replace(temporary_path, target)
+                    created_paths.append(target)
+                prepared_archives.append({
+                    "event_date": event_date,
+                    "storage_path": relative_path,
+                    "content_hash": content_hash,
+                    "row_count": len(archive_frame),
+                })
+            except Exception:
+                if temporary_path is not None and temporary_path.exists():
+                    temporary_path.unlink()
+                raise
+    except Exception:
+        for path in created_paths:
+            if path.exists():
+                path.unlink()
+        raise
+    return prepared_archives, created_paths
 
 
 def _load_scraper_archive_frames(hospital_name=None, dataset_id=None):

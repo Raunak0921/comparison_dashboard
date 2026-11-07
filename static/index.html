@@ -17,53 +17,49 @@
         <strong>Executive Dashboard</strong>
       </span>
     </a>
-    <div class="auth-area" aria-live="polite">
-      <span id="signedInAs" class="signed-in-as" hidden></span>
+    <div class="auth-area">
       <button id="authToggle" class="auth-toggle" type="button">Log in</button>
     </div>
   </header>
 
   <main class="page-shell">
-    <section class="welcome">
-      <div class="welcome-copy">
-        <p class="eyebrow">EXECUTIVE WORKSPACE</p>
-        <h1>Your operations,<br><span>one clear view.</span></h1>
-        <p>Select a module to review performance and key business details.</p>
-      </div>
-    </section>
-
+    <h1 class="page-tagline">One dashboard for <span>everyday decisions.</span></h1>
     <section class="module-grid" aria-label="Dashboard modules">
-      <a class="module-card hospital-card" href="/dashboard">
+      <article class="module-card hospital-card">
         <span class="module-card-top">
           <span class="module-icon hospital-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none"><path d="M4 21V5.5A1.5 1.5 0 0 1 5.5 4h8A1.5 1.5 0 0 1 15 5.5V21M15 10h3.5a1.5 1.5 0 0 1 1.5 1.5V21M2.5 21h19M8 8h1m3 0h1m-5 4h1m3 0h1m-5 4h1m3 0h1m5-3v4m-2-2h4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </span>
-          <span class="module-type">01 <i></i> HOSPITAL MODULE</span>
         </span>
         <h2>Hospital operations</h2>
-        <p>Review hospital performance, revenue, admissions, discharges, services, and forecasts.</p>
-        <span class="module-features"><span>Revenue &amp; KPIs</span><span>Patient activity</span><span>Forecasts</span></span>
-        <span class="module-link">Explore hospital dashboard <span aria-hidden="true">↗</span></span>
-      </a>
+        <p>Revenue, patient activity, services, and forecasts.</p>
+        <span class="module-features" aria-label="Hospital dashboard includes">
+          <span>Revenue &amp; KPIs</span><span>Admissions &amp; discharges</span><span>Forecasts</span>
+        </span>
+        <a class="module-link" href="/dashboard" aria-label="Open hospital dashboard">
+          <span>Open hospital</span>
+          <span class="module-link-arrow" aria-hidden="true">→</span>
+        </a>
+      </article>
 
-      <a class="module-card pharmacy-card" href="/pharmacy/">
+      <article class="module-card pharmacy-card">
         <span class="module-card-top">
           <span class="module-icon pharmacy-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none"><path d="M9 3h6m-5 0v4l-4.1 4.55A4 4 0 0 0 5 14.23V19a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4.77a4 4 0 0 0-.9-2.68L14 7V3m-6.2 9h8.4M9 16h2m2 0h2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </span>
-          <span class="module-type">02 <i></i> PHARMACY MODULE</span>
         </span>
         <h2>Pharmacy performance</h2>
-        <p>Review pharmacy sales, collections, purchases, supplier trends, and hospital comparisons.</p>
-        <span class="module-features"><span>Sales &amp; collections</span><span>Purchases</span><span>Suppliers</span></span>
-        <span class="module-link">Explore pharmacy dashboard <span aria-hidden="true">↗</span></span>
-      </a>
+        <p>Sales, collections, purchases, and supplier trends.</p>
+        <span class="module-features" aria-label="Pharmacy dashboard includes">
+          <span>Sales &amp; collections</span><span>Purchases</span><span>Supplier trends</span>
+        </span>
+        <a class="module-link" href="/pharmacy/" aria-label="Open pharmacy dashboard">
+          <span>Open pharmacy</span>
+          <span class="module-link-arrow" aria-hidden="true">→</span>
+        </a>
+      </article>
     </section>
 
-    <footer class="page-footer">
-      <span>VEDANSH MEDICARE PVT. LTD.</span>
-      <span><i></i> Select a module to get started</span>
-    </footer>
   </main>
 
   <dialog id="authDialog" class="auth-dialog" aria-labelledby="authTitle">

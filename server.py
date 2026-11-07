@@ -20,6 +20,7 @@ import urllib.error
 import pandas as pd
 
 import auth
+import scraper_importer
 from comparison import backend
 from comparison import database
 from comparison import dashboard_service
@@ -68,6 +69,16 @@ def _development_version():
     return digest.hexdigest()
 
 
+def validate_module_storage_isolation():
+    hospital_database = Path(database.DATABASE_PATH).expanduser().resolve()
+    pharmacy_database = Path(pharmacy_server.DB_PATH).expanduser().resolve()
+    if hospital_database == pharmacy_database:
+        raise RuntimeError(
+            "Hospital and Pharmacy must use separate database files. "
+            "Set distinct HOSPITAL_DB_PATH and PHARMACY_DB_PATH values."
+        )
+
+
 class DashboardHandler(BaseHTTPRequestHandler):
     server_version = "HospitalDashboard/1.0"
 
@@ -109,7 +120,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "uploads": dashboard_service.list_report_uploads(hospital_name)
                 })
             elif request.path == "/api/scraper/status":
-                self._json_response(scraper_importer.get_scraper_status())
+                parameters = self._query_dict(request.query)
+                self._json_response(
+                    scraper_importer.get_scraper_status(
+                        hospital_name=(
+                            parameters.get("hospitalName")
+                            or parameters.get("hospital")
+                        )
+                    )
+                )
             elif request.path == "/api/comparison/options":
                 self._json_response(dashboard_service.comparison_options())
             elif request.path == "/api/dashboard":
@@ -263,6 +282,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     {"authenticated": False},
                     set_cookie=self._session_cookie("", expired=True),
                 )
+            elif request.path == "/api/scraper/import":
+                payload = self._json_body() if self._content_length() else {}
+                if not isinstance(payload, dict):
+                    raise ValueError(
+                        "The scraper import request must be a JSON object."
+                    )
+                result = scraper_importer.import_scraper_folder(
+                    hospital_name=payload.get("hospitalName")
+                )
+                self._json_response({"success": True, "result": result})
             elif not self._authenticated():
                 self._json_response({"error": "Please log in to continue."}, status=401)
             elif request.path.startswith("/pharmacy-api/"):
@@ -293,7 +322,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 )
                 self._json_response({"success": True, "result": result})
             elif request.path == "/api/scraper/import":
-                result = scraper_importer.import_scraper_folder()
+                payload = self._json_body() if self._content_length() else {}
+                if not isinstance(payload, dict):
+                    raise ValueError(
+                        "The scraper import request must be a JSON object."
+                    )
+                result = scraper_importer.import_scraper_folder(
+                    hospital_name=payload.get("hospitalName")
+                )
                 self._json_response({"success": True, "result": result})
             else:
                 self._json_response({"error": "Not found."}, status=404)
@@ -339,6 +375,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 "/api/auth/setup",
                 "/api/auth/login",
                 "/api/auth/logout",
+                "/api/scraper/status",
+                "/api/scraper/import",
             }
         )
 
@@ -516,6 +554,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    validate_module_storage_isolation()
     database.init_database()
     # Load and clean the data in the background so the first page opens quickly.
     threading.Thread(target=dashboard_service.warm_up, daemon=True).start()
