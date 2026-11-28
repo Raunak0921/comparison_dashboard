@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#102f49">
+  <title>OPD Services - Vedansh Medicare</title>
+  <link rel="stylesheet" href="/opd-services/styles.css">
+  <script src="/opd-services/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="Return to dashboard modules">
+      <span class="brand-mark" aria-hidden="true">O</span>
+      <span class="brand-copy">
+        <span class="brand-kicker">VEDANSH MEDICARE</span>
+        <strong>OPD Services</strong>
+      </span>
+    </a>
+    <nav class="view-tabs" aria-label="Dashboard modules">
+      <a class="view-tab" href="/dashboard">Hospital dashboard</a>
+      <a class="view-tab module-home-tab" href="/">All modules</a>
+    </nav>
+    <div class="data-range" aria-live="polite">
+      <span>DATA RANGE</span>
+      <strong id="dataRange">Loading OPD data…</strong>
+    </div>
+    <button class="button button-secondary" id="refreshButton" type="button">Refresh data</button>
+  </header>
+
+  <main class="page">
+    <section class="panel filters-panel" aria-label="OPD data filters">
+      <label class="field">
+        <span>Hospital</span>
+        <select id="hospitalFilter">
+          <option value="All Hospitals">All Hospitals</option>
+        </select>
+      </label>
+      <label class="field">
+        <span>From</span>
+        <input id="startDate" type="date">
+      </label>
+      <label class="field">
+        <span>To</span>
+        <input id="endDate" type="date">
+      </label>
+      <button class="button button-primary" id="applyFilters" type="button">Apply filters</button>
+    </section>
+
+    <p class="status-message" id="statusMessage" role="status" aria-live="polite">Loading OPD data…</p>
+
+    <section class="kpi-grid" aria-label="OPD key performance indicators">
+      <article class="kpi-card kpi-revenue">
+        <span>OPD revenue</span><strong id="kpiRevenue">—</strong>
+      </article>
+      <article class="kpi-card kpi-patients">
+        <span>Revenue per day</span><strong id="kpiRevenuePerDay">—</strong>
+      </article>
+      <article class="kpi-card kpi-lines">
+        <span>Services per day</span><strong id="kpiServicesPerDay">—</strong>
+      </article>
+      <article class="kpi-card kpi-average">
+        <span>Average revenue / patient</span><strong id="kpiAverage">—</strong>
+      </article>
+      <article class="kpi-card kpi-average-service">
+        <span>Average revenue / service</span><strong id="kpiAverageService">—</strong>
+      </article>
+    </section>
+
+    <section class="chart-grid" aria-label="OPD charts">
+      <article class="panel chart-card chart-card-revenue-breakdown">
+        <div class="section-heading">
+          <div><p class="eyebrow">REVENUE BREAKDOWN</p><h2 id="revenueChartTitle">Revenue by department</h2></div>
+          <button class="chart-full-button" type="button" data-full-chart="groupRevenue">Full view</button>
+        </div>
+        <div class="chart-tabs" role="group" aria-label="Revenue grouping">
+          <button type="button" data-dimension-set="revenue" data-dimension="doctor" aria-pressed="false">Doctor</button>
+          <button type="button" data-dimension-set="revenue" data-dimension="department" aria-pressed="true">Department</button>
+          <button type="button" data-dimension-set="revenue" data-dimension="panel" aria-pressed="false">Panel</button>
+        </div>
+        <div class="bar-chart" id="groupRevenueChart"></div>
+      </article>
+      <article class="panel chart-card chart-card-service-mix">
+        <div class="section-heading">
+          <div><p class="eyebrow">SERVICE MIX</p><h2>Revenue by service type</h2></div>
+          <button class="chart-full-button" type="button" data-full-chart="serviceTypes">Full view</button>
+        </div>
+        <div class="bar-chart" id="serviceTypesChart"></div>
+      </article>
+      <article class="panel chart-card chart-card-top-services">
+        <div class="section-heading">
+          <div><p class="eyebrow">TOP SERVICES</p><h2>Revenue by service</h2></div>
+          <button class="chart-full-button" type="button" data-full-chart="services">Full view</button>
+        </div>
+        <div class="bar-chart" id="servicesChart"></div>
+      </article>
+      <article class="panel chart-card chart-card-service-volume">
+        <div class="section-heading">
+          <div><p class="eyebrow">SERVICE VOLUME</p><h2 id="serviceCountChartTitle">Number of services by doctor</h2></div>
+          <button class="chart-full-button" type="button" data-full-chart="groupServices">Full view</button>
+        </div>
+        <div class="chart-tabs" role="group" aria-label="Service count grouping">
+          <button type="button" data-dimension-set="services" data-dimension="doctor" aria-pressed="true">Doctor</button>
+          <button type="button" data-dimension-set="services" data-dimension="department" aria-pressed="false">Department</button>
+          <button type="button" data-dimension-set="services" data-dimension="panel" aria-pressed="false">Panel</button>
+        </div>
+        <div class="bar-chart" id="groupServicesChart"></div>
+      </article>
+    </section>
+
+    <section class="empty-state" id="emptyState" hidden>
+      <div class="empty-icon" aria-hidden="true">OPD</div>
+      <h2>No saved OPD service data</h2>
+      <p>Upload the NIMMS and Surya OPD service workbooks from the Hospital dashboard's Manage data panel, then refresh this module.</p>
+      <a class="button button-primary" href="/dashboard">Open hospital dashboard</a>
+    </section>
+  </main>
+  <dialog class="chart-dialog" id="chartDialog" aria-labelledby="fullChartTitle">
+    <div class="dialog-heading">
+      <div><p class="eyebrow">FULL CHART</p><h2 id="fullChartTitle"></h2></div>
+      <button class="button button-secondary" id="closeChartDialog" type="button">Close</button>
+    </div>
+    <div class="full-chart" id="fullChart"></div>
+  </dialog>
+</body>
+</html>

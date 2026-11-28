@@ -32,6 +32,7 @@ ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "static"
 COMPARISON_STATIC = ROOT / "comparison" / "static"
 PHARMACY_STATIC = ROOT / "pharmacy" / "static"
+OPD_SERVICES_STATIC = ROOT / "opd_services" / "static"
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_REQUEST_BYTES = 80 * 1024 * 1024
 logger = logging.getLogger("hospital_dashboard")
@@ -48,6 +49,7 @@ def _development_version():
         (STATIC, False),
         (COMPARISON_STATIC, False),
         (PHARMACY_STATIC, False),
+        (OPD_SERVICES_STATIC, False),
     ):
         for current, directories, files in os.walk(base):
             directories[:] = [
@@ -131,6 +133,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 )
             elif request.path == "/api/comparison/options":
                 self._json_response(dashboard_service.comparison_options())
+            elif request.path == "/api/opd-services":
+                self._json_response(
+                    dashboard_service.get_opd_services(self._query_dict(request.query))
+                )
             elif request.path == "/api/dashboard":
                 self._json_response(
                     dashboard_service.get_dashboard(self._query_dict(request.query))
@@ -186,6 +192,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._static_response("app.js", (PHARMACY_STATIC,))
             elif request.path == "/pharmacy/styles.css":
                 self._static_response("styles.css", (PHARMACY_STATIC,))
+            elif request.path in ("/opd-services", "/opd-services/"):
+                self._static_response("index.html", (OPD_SERVICES_STATIC,))
+            elif request.path == "/opd-services/app.js":
+                self._static_response("app.js", (OPD_SERVICES_STATIC,))
+            elif request.path == "/opd-services/styles.css":
+                self._static_response("styles.css", (OPD_SERVICES_STATIC,))
             elif request.path.startswith("/pharmacy-api/"):
                 self._proxy_pharmacy_request("GET", request)
             elif request.path.startswith("/assets/"):
@@ -225,7 +237,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
         )
 
         try:
-            response = urllib.request.urlopen(proxy_request, timeout=120)
+            timeout = (
+                15 * 60
+                if method == "POST"
+                and path in {"/api/preview", "/api/import", "/api/batch-import"}
+                else 120
+            )
+            response = urllib.request.urlopen(proxy_request, timeout=timeout)
         except urllib.error.HTTPError as error:
             response = error
 

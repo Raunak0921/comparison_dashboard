@@ -14,8 +14,9 @@ python dev_server.py
 ```
 
 The module-selection dashboard opens in your browser after the server starts
-(or visit <http://127.0.0.1:8010>) to select the Hospital or Pharmacy module.
-On first visit, create a dashboard username and password. Both modules and their
+(or visit <http://127.0.0.1:8010>) to select the Hospital, Pharmacy, or OPD
+Services module.
+On first visit, create a dashboard username and password. All modules and their
 data endpoints require login; use **Log out** in the top-right corner when
 finished. The password is stored locally as a salted hash in
 `dashboard_auth.db`, and login sessions expire when the server restarts or
@@ -45,8 +46,9 @@ will reload automatically.
 - `comparison/` contains the Hospital/Comparison Python services, dashboard
   assets, and the comparison update utility.
 - `pharmacy/` contains the Pharmacy API server and its frontend assets.
+- `opd_services/` contains the OPD Services dashboard assets.
 - `server.py` and `dev_server.py` are shared entry points that start and serve
-  both modules. `static/` contains the shared module selector and branding.
+  the modules. `static/` contains the shared module selector and branding.
 - Local databases and report uploads remain in their existing locations; moving
   source files does not move or delete that data.
 
@@ -56,6 +58,8 @@ selected hospital. The upload-management API can list reports with
 `GET /api/uploads?hospitalName=...`, and include or remove reports with
 `POST /api/uploads/include` and `POST /api/uploads/delete`. These files and
 the database are local application data and must not be committed.
+Numeric File Id and UHID cells formatted with leading zeroes in `.xlsx` reports
+keep those displayed zeroes when imported.
 
 Select multiple reports in the file picker to upload them together. The
 dashboard's date pickers and Year/Month choices use event dates from included
@@ -63,6 +67,13 @@ data for the selected hospital. Picker dates before 2000 or more than 366 days
 in the future are excluded; Discharge rows use DOD, and Admission/OPD rows use
 DOA. These picker bounds do not remove records: Full Range continues to include
 all saved rows, including rows with outlier dates.
+
+The OPD Services module uses all saved OPD rows from included hospital service
+reports. It provides hospital and in-range date filters, revenue and service
+KPIs and revenue/service-count breakdowns by doctor, department, and panel.
+Use a chart's Full view control to see every
+category. Upload or include the NIMMS and Surya service reports in the Hospital
+dashboard's Manage data panel to make their data available here.
 
 ## NuvertOS scraper storage
 

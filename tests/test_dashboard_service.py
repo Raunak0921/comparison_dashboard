@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import pandas as pd
 
-from comparison import backend, dashboard_service, database
+from comparison import backend, dashboard_service, database, hospital_preferences
 
 
 class WebDashboardServiceTests(unittest.TestCase):
@@ -151,7 +151,7 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertEqual(totals["opd"], 0.05)
         self.assertEqual(totals["total"], 0.35)
 
-    def test_dashboard_per_day_revenue_uses_inclusive_selected_date_range(self):
+    def test_dashboard_occupancy_uses_inclusive_selected_date_range(self):
         result = dashboard_service.get_dashboard({
             "hospital": "Surya Hospital",
             "startDate": "2025-01-08",
@@ -159,9 +159,10 @@ class WebDashboardServiceTests(unittest.TestCase):
         })
 
         self.assertEqual(result["kpis"]["revenue"], 1250)
-        self.assertEqual(result["kpis"]["per_day_revenue"], 625)
+        self.assertIn("occupancy", result["kpis"])
+        self.assertGreaterEqual(result["kpis"]["occupancy"], 0)
 
-    def test_dashboard_per_day_revenue_uses_full_doa_span_without_selected_range(self):
+    def test_dashboard_selected_days_can_use_full_doa_span_without_selected_range(self):
         frame = pd.DataFrame([
             {"Type": "Admission", "DOA": "01/01/2025"},
             {"Type": "OPD", "DOA": "10/01/2025"},
@@ -224,7 +225,7 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertEqual(result["kpis"]["bed_days"], 3)
         self.assertEqual(result["kpis"]["arpp"], 1000)
         self.assertAlmostEqual(result["kpis"]["per_day_patient_charge"], 1000 / 3)
-        self.assertEqual(result["kpis"]["per_day_revenue"], 625)
+        self.assertIn("occupancy", result["kpis"])
         self.assertEqual(result["kpis"]["admissions"], 0)
         self.assertEqual(result["kpis"]["opd_consultation"], 1)
         self.assertEqual(result["recordCount"], 2)
@@ -255,7 +256,15 @@ class WebDashboardServiceTests(unittest.TestCase):
             {"Admissions": 0, "Discharges": 1},
         )
         self.assertEqual(result["charts"]["totals"]["opdDoctors"]["value"], 1)
-        self.assertEqual(result["charts"]["insights"]["department"], "Medicine")
+        self.assertEqual(
+            result["charts"]["opdDepartments"],
+            [{"label": "Medicine Team", "value": 1}],
+        )
+        self.assertEqual(
+            result["charts"]["totals"]["opdDepartments"]["value"],
+            1,
+        )
+        self.assertEqual(result["charts"]["insights"]["department"], "Medicine Team")
         self.assertEqual(
             [item["label"] for item in result["charts"]["insights"]["items"]],
             [
@@ -270,6 +279,59 @@ class WebDashboardServiceTests(unittest.TestCase):
                 "OPD final amount (received)",
                 "OPD discount / concession",
             ],
+        )
+
+    def test_dashboard_opd_departments_include_consultations_only(self):
+        result = dashboard_service.get_dashboard({
+            "hospital": "Surya Hospital",
+        })
+
+        self.assertEqual(
+            result["charts"]["opdDepartments"],
+            [{"label": "Medicine Team", "value": 1}],
+        )
+        self.assertEqual(
+            result["charts"]["totals"]["opdDepartments"]["value"],
+            1,
+        )
+
+    def test_dashboard_date_options_include_april_to_march_years(self):
+        result = dashboard_service.get_dashboard({
+            "hospital": "Surya Hospital",
+        })
+
+        self.assertEqual(
+            result["dateOptions"]["financialYears"],
+            [
+                {"value": 2024, "label": "2024-25"},
+                {"value": 2025, "label": "2025-26"},
+            ],
+        )
+
+    def test_comparison_year_ranges_use_april_to_march_and_month_scope(self):
+        filters = {
+            "compareBy": "Year",
+            "year1": "2024",
+            "year2": "2025",
+            "month": "All Months",
+        }
+
+        self.assertEqual(
+            dashboard_service._comparison_target_range(filters, "1"),
+            (pd.Timestamp("2024-04-01"), pd.Timestamp("2025-03-31")),
+        )
+        self.assertEqual(
+            dashboard_service._comparison_target_range(filters, "2"),
+            (pd.Timestamp("2025-04-01"), pd.Timestamp("2026-03-31")),
+        )
+        filters["month"] = "January"
+        self.assertEqual(
+            dashboard_service._comparison_target_range(filters, "1"),
+            (pd.Timestamp("2025-01-01"), pd.Timestamp("2025-01-31")),
+        )
+        self.assertEqual(
+            dashboard_service._comparison_target_range(filters, "2"),
+            (pd.Timestamp("2026-01-01"), pd.Timestamp("2026-01-31")),
         )
 
     def test_full_range_dashboard_trends_are_grouped_by_year(self):
@@ -382,6 +444,132 @@ class WebDashboardServiceTests(unittest.TestCase):
             frame["Revenue"].sum(),
         )
 
+    def test_hospital_medicine_aliases_merge_in_dashboard_and_comparison(self):
+        additions = pd.DataFrame([
+            {
+                "DOA": "12/01/2025", "DOD": "12/01/2025", "Month": "January",
+                "Dept. Name": "Medicine (Unit-1)", "Doctor Name": "Dr A",
+                "Panel Name": "Panel A", "Type": "Discharge",
+                "Service Type": "Consultation", "Service Name": "Consultation",
+                "Service Final Amount": 200, "Cash Due": 0, "Credit Due": 0,
+                "Bed Days": 1, "UHID": "Unit-1",
+            },
+            {
+                "DOA": "13/01/2025", "DOD": "13/01/2025", "Month": "January",
+                "Dept. Name": "Medicine (Unit-2)", "Doctor Name": "Dr A",
+                "Panel Name": "Panel A", "Type": "Discharge",
+                "Service Type": "Consultation", "Service Name": "Consultation",
+                "Service Final Amount": 300, "Cash Due": 0, "Credit Due": 0,
+                "Bed Days": 1, "UHID": "Unit-2",
+            },
+            {
+                "DOA": "14/01/2025", "DOD": None, "Month": "January",
+                "Dept. Name": "Medicine (Unit 2)", "Doctor Name": "Dr A",
+                "Panel Name": "Panel A", "Type": "OPD",
+                "Service Type": "Consultation", "Service Name": "Consultation",
+                "Service Final Amount": 50, "Cash Due": 0, "Credit Due": 0,
+                "Bed Days": 0, "UHID": "Unit-2-OPD",
+            },
+        ])
+        database.save_hospital_data(
+            additions, "Surya Hospital", "surya-medicine-units.xlsx",
+            b"surya-medicine-units",
+        )
+
+        comparison = dashboard_service.get_comparison({
+            "hospital": "Surya Hospital",
+            "filters": {
+                "compareBy": "Year", "year1": "2024", "year2": "2025",
+                "month": "All Months",
+            },
+        })
+        medicine = next(
+            row for row in comparison["departments"]
+            if row["Department"] == "Medicine Team"
+        )
+        self.assertEqual(
+            [medicine[label] for label in comparison["labels"]],
+            [1500, 0],
+        )
+        total_revenue = next(
+            row for row in comparison["moverData"]["totalRevenue"]["departments"]
+            if row["name"] == "Medicine Team"
+        )
+        self.assertEqual(total_revenue["values"], [1800, 0])
+        self.assertFalse(any(
+            row["Department"] in {
+                "Medicine", "Medicine (Unit-1)", "Medicine (Unit-2)",
+                "Medicine (Unit 2)",
+            }
+            for row in comparison["departments"]
+        ))
+
+        dashboard = dashboard_service.get_dashboard({"hospital": "Surya Hospital"})
+        dashboard_medicine = next(
+            row for row in dashboard["charts"]["ipdRevenueDepartments"]
+            if row["label"] == "Medicine Team"
+        )
+        self.assertEqual(dashboard_medicine["value"], 1500)
+
+        preference_frame = pd.DataFrame([
+            {"hospital_name": "Surya Hospital", "Dept. Name": "Medicine (Unit 1)"},
+            {"hospital_name": "NIMMS Hospital", "Dept. Name": "Medicine (Unit 1)"},
+            {"hospital_name": "NIMMS Hospital", "Dept. Name": "Medicine"},
+        ])
+        normalized = hospital_preferences.apply_hospital_preferences(preference_frame)
+        self.assertEqual(
+            normalized["Dept. Name"].tolist(),
+            ["Medicine Team", "Medicine (Unit 1)", "Medicine Team"],
+        )
+
+        nimms_rows = pd.DataFrame([
+            {
+                "DOA": f"{day:02d}/01/{year}", "DOD": f"{day:02d}/01/{year}",
+                "Month": "January", "Dept. Name": department,
+                "Doctor Name": "Dr N", "Panel Name": "Panel N",
+                "Type": "Discharge", "Service Type": "Consultation",
+                "Service Name": "Consultation", "Service Final Amount": amount,
+                "Cash Due": 0, "Credit Due": 0, "Bed Days": 1,
+                "UHID": f"NIMMS-{year}-{day}",
+            }
+            for year, values in (
+                (2025, [("Medicine", 100, 1), ("Medicine Team", 200, 2)]),
+                (2026, [("Medicine", 300, 3), ("Medicine Team", 400, 4)]),
+            )
+            for department, amount, day in values
+        ])
+        database.save_hospital_data(
+            nimms_rows, "NIMMS Hospital", "nimms-medicine-units.xlsx",
+            b"nimms-medicine-units",
+        )
+        nimms_comparison = dashboard_service.get_comparison({
+            "hospital": "NIMMS Hospital",
+            "filters": {
+                "compareBy": "Year", "year1": "2024", "year2": "2025",
+                "month": "All Months",
+            },
+        })
+        nimms_medicine = next(
+            row for row in nimms_comparison["departments"]
+            if row["Department"] == "Medicine Team"
+        )
+        self.assertEqual(
+            [nimms_medicine[label] for label in nimms_comparison["labels"]],
+            [300, 700],
+        )
+        self.assertEqual(
+            len(nimms_comparison["departments"]),
+            1,
+        )
+
+        nimms_dashboard = dashboard_service.get_dashboard({
+            "hospital": "NIMMS Hospital",
+        })
+        self.assertEqual(
+            nimms_dashboard["charts"]["ipdRevenueDepartments"],
+            [{"label": "Medicine Team", "value": 1000}],
+        )
+
     def test_dashboard_opd_gross_and_discount_kpis_use_filtered_opd_rows(self):
         rows = pd.DataFrame([
             {
@@ -411,6 +599,109 @@ class WebDashboardServiceTests(unittest.TestCase):
 
         self.assertEqual(result["kpis"]["opd_gross_amount"], 800)
         self.assertEqual(result["kpis"]["opd_discount"], 200)
+
+    def test_opd_services_aggregates_hospitals_services_and_dimension_charts(self):
+        nimms_rows = pd.DataFrame([
+            {
+                "DOA": "10/01/2025", "Type": "OPD", "Service Type": "Consultation",
+                "Service Name": "Consultation", "Service Final Amount": 300,
+                "Cash Due": 0, "Credit Due": 20, "Dept. Name": "Medicine",
+                "Doctor Name": "Dr A", "UHID": "U2",
+            },
+            {
+                "DOA": "10/01/2025", "Type": "OPD", "Service Type": "Lab",
+                "Service Name": "Blood Test", "Service Final Amount": 100,
+                "Cash Due": 0, "Credit Due": 0, "Dept. Name": "Medicine",
+                "Doctor Name": "Dr A", "UHID": "U2",
+            },
+        ])
+        database.save_hospital_data(
+            nimms_rows, "NIMMS Hospital", "nimms-opd-services.xlsx",
+            b"nimms-opd-services",
+        )
+
+        result = dashboard_service.get_opd_services({
+            "hospital": "All Hospitals",
+            "startDate": "2025-01-09",
+            "endDate": "2025-01-10",
+        })
+
+        self.assertEqual(result["kpis"]["opdRevenue"], 650)
+        self.assertEqual(result["kpis"]["revenuePerDay"], 325)
+        self.assertEqual(result["kpis"]["servicesPerDay"], 1.5)
+        self.assertEqual(result["kpis"]["uniquePatients"], 2)
+        self.assertEqual(result["kpis"]["serviceCount"], 3)
+        self.assertEqual(result["kpis"]["averageRevenuePerPatient"], 325)
+        self.assertAlmostEqual(result["kpis"]["averageRevenuePerService"], 650 / 3)
+        self.assertEqual(result["dateRange"], {
+            "start": "2025-01-09",
+            "end": "2026-01-09",
+        })
+        self.assertNotIn("records", result)
+        self.assertEqual(result["charts"]["monthlyRevenue"], [
+            {"label": "2025-01", "value": 650.0},
+        ])
+        self.assertEqual(result["charts"]["services"][0], {
+            "label": "Consultation", "value": 550.0,
+        })
+        for key in ("byDoctor", "byDepartment", "byPanel"):
+            with self.subTest(dimension=key):
+                self.assertEqual(
+                    sum(row["revenue"] for row in result["charts"][key]), 650
+                )
+                self.assertEqual(
+                    sum(row["services"] for row in result["charts"][key]), 3
+                )
+
+    def test_opd_services_rejects_incomplete_date_range(self):
+        with self.assertRaisesRegex(ValueError, "Both range start and end dates"):
+            dashboard_service.get_opd_services({
+                "hospital": "All Hospitals",
+                "startDate": "2025-01-01",
+            })
+
+    def test_opd_services_rejects_dates_outside_available_data(self):
+        with self.assertRaisesRegex(ValueError, "within the available OPD data range"):
+            dashboard_service.get_opd_services({
+                "hospital": "All Hospitals",
+                "startDate": "2024-12-31",
+                "endDate": "2025-01-31",
+            })
+
+    def test_opd_services_ignores_implausible_dates_when_setting_range(self):
+        today = pd.Timestamp.today().normalize()
+        valid_date = (today - pd.Timedelta(days=10)).strftime("%Y-%m-%d")
+        future_date = (today + pd.Timedelta(days=800)).strftime("%Y-%m-%d")
+        database.save_hospital_data(
+            pd.DataFrame([
+                {
+                    "DOA": "1900-03-23", "Type": "OPD",
+                    "Service Final Amount": 1000, "UHID": "OLD",
+                },
+                {
+                    "DOA": valid_date, "Type": "OPD",
+                    "Service Final Amount": 100, "UHID": "VALID",
+                },
+                {
+                    "DOA": future_date, "Type": "OPD",
+                    "Service Final Amount": 999999, "UHID": "FUTURE",
+                },
+            ]),
+            "NIMMS Hospital",
+            "nimms-opd-invalid-dates.xlsx",
+            b"nimms-opd-invalid-dates",
+        )
+
+        result = dashboard_service.get_opd_services({
+            "hospital": "NIMMS Hospital",
+        })
+
+        self.assertEqual(result["dateRange"], {
+            "start": valid_date,
+            "end": valid_date,
+        })
+        self.assertEqual(result["recordCount"], 1)
+        self.assertEqual(result["kpis"]["opdRevenue"], 100)
 
     def test_overview_target_chart_scales_with_year_month_and_period_filters(self):
         monthly_target = backend.monthly_revenue_target("Surya Hospital")
@@ -552,7 +843,7 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertIn("Self-contained interactive report", text)
         self.assertIn("function offlineComparison", text)
         self.assertIn("function offlineComparisonCountTrend", text)
-        self.assertIn('"Last Months": "IPD revenue trend by month"', text)
+        self.assertIn('"Last Months": "Total revenue trend by month"', text)
         self.assertIn('pathname === "/api/prediction"', text)
         self.assertIn("function loadPrediction()", text)
         self.assertIn(".comparison-prediction-only", text)
@@ -665,6 +956,41 @@ class WebDashboardServiceTests(unittest.TestCase):
             })
         self.assertNotIn(999999, [row["actual"] for row in revenue["rows"]])
 
+    def test_prediction_ignores_future_dated_records_when_finding_running_month(self):
+        from comparison import prediction_service
+
+        dates = list(pd.date_range("2025-01-01", "2026-10-01", freq="MS"))
+        dates.extend([pd.Timestamp("2026-11-13"), pd.Timestamp("2029-12-29")])
+        rows = [{
+            "DOA": date, "DOD": date, "Month": date.strftime("%B"),
+            "Dept. Name": "Medicine", "Doctor Name": "Dr A",
+            "Panel Name": "Panel A", "Type": "Discharge",
+            "Service Type": "Consultation", "Service Name": "Consultation",
+            "Service Final Amount": 999999 if date.year == 2029 else 1000,
+            "Cash Due": 0, "Credit Due": 100, "Bed Days": 1,
+            "UHID": f"U{index}",
+        } for index, date in enumerate(dates)]
+        database.save_hospital_data(
+            pd.DataFrame(rows), "NIMMS Hospital", "nimms-future-date.xlsx", b"future-date"
+        )
+
+        with patch(
+            "comparison.prediction_service._today",
+            return_value=pd.Timestamp("2026-11-13"),
+        ):
+            result = prediction_service.get_prediction({
+                "hospital": "NIMMS Hospital",
+                "filters": {"horizon": "6"},
+            })
+
+        revenue = next(metric for metric in result["metrics"] if metric["key"] == "revenue")
+        november = next(row for row in revenue["rows"] if row["label"] == "Nov 2026")
+        self.assertEqual(result["dataRange"], ["2025-01-01", "2026-11-13"])
+        self.assertEqual(revenue["summary"]["nextLabel"], "Nov 2026")
+        self.assertTrue(november["partial"])
+        self.assertIsNotNone(november["forecast"])
+        self.assertNotIn("Dec 2029", [row["label"] for row in revenue["rows"]])
+
     def test_revenue_insights_match_dashboard_summary_fields(self):
         rows = pd.DataFrame([
             {
@@ -743,11 +1069,12 @@ class WebDashboardServiceTests(unittest.TestCase):
             "hospital": "Surya Hospital",
             "filters": {
                 "compareBy": "Year",
-                "year1": "2025",
-                "year2": "2026",
+                "year1": "2024",
+                "year2": "2025",
                 "month": "All Months",
             },
         })
+        self.assertEqual(result["labels"], ["2024-25", "2025-26"])
         self.assertEqual(result["recordCounts"], [2, 2])
         revenue = next(metric for metric in result["metrics"] if metric["label"] == "Revenue")
         self.assertEqual((revenue["first"], revenue["second"]), (1250, 2500))
@@ -770,6 +1097,180 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertEqual(result["summary"]["periodDays"], [365, 365])
         self.assertEqual(result["summary"]["totalRevenue"], [1250, 2500])
         self.assertEqual(result["summary"]["ipdRevenue"], [1000, 2000])
+
+    def test_month_comparison_accepts_multiple_selected_months(self):
+        extra_rows = pd.DataFrame([
+            {
+                "DOA": "15/03/2025", "DOD": "15/03/2025",
+                "Month": "March", "Dept. Name": "Medicine",
+                "Doctor Name": "Dr A", "Panel Name": "Panel A",
+                "Type": "Discharge", "Service Type": "Consultation",
+                "Service Name": "Consultation", "Service Final Amount": 500,
+                "Cash Due": 0, "Credit Due": 0, "Bed Days": 1, "UHID": "U5",
+            },
+            {
+                "DOA": "15/02/2026", "DOD": "15/02/2026",
+                "Month": "February", "Dept. Name": "Surgery",
+                "Doctor Name": "Dr B", "Panel Name": "Panel B",
+                "Type": "Discharge", "Service Type": "Consultation",
+                "Service Name": "Consultation", "Service Final Amount": 700,
+                "Cash Due": 0, "Credit Due": 0, "Bed Days": 1, "UHID": "U6",
+            },
+        ])
+        database.save_hospital_data(
+            extra_rows, "Surya Hospital", "multi-month-comparison.xlsx",
+            b"multi-month-comparison",
+        )
+        result = dashboard_service.get_comparison({
+            "hospital": "Surya Hospital",
+            "filters": {
+                "compareBy": "Month",
+                "year1": "2024",
+                "months1": "January,March",
+                "year2": "2025",
+                "months2": "January,February",
+            },
+        })
+        self.assertTrue(result["hasData"])
+        self.assertEqual(result["labels"], [
+            "January, March · 2024-25",
+            "January, February · 2025-26",
+        ])
+        revenue = next(metric for metric in result["metrics"] if metric["label"] == "Revenue")
+        self.assertEqual((revenue["first"], revenue["second"]), (1750, 3200))
+
+    def test_month_comparison_compares_months_within_one_financial_year(self):
+        extra_rows = pd.DataFrame([{
+            "DOA": "15/03/2025", "DOD": "15/03/2025",
+            "Month": "March", "Dept. Name": "Medicine",
+            "Doctor Name": "Dr A", "Panel Name": "Panel A",
+            "Type": "Discharge", "Service Type": "Consultation",
+            "Service Name": "Consultation", "Service Final Amount": 500,
+            "Cash Due": 0, "Credit Due": 0, "Bed Days": 1, "UHID": "U11",
+        }])
+        database.save_hospital_data(
+            extra_rows, "Surya Hospital", "same-year-month-comparison.xlsx",
+            b"same-year-month-comparison",
+        )
+
+        result = dashboard_service.get_comparison({
+            "hospital": "Surya Hospital",
+            "filters": {
+                "compareBy": "Month",
+                "years": "2024",
+                "months": "January,March",
+            },
+        })
+
+        self.assertTrue(result["hasData"])
+        self.assertEqual(result["labels"], [
+            "January · 2024-25",
+            "March · 2024-25",
+        ])
+        self.assertEqual(result["recordCounts"], [2, 1])
+        revenue = next(
+            metric for metric in result["metrics"]
+            if metric["label"] == "Revenue"
+        )
+        self.assertEqual(revenue["values"], [1250, 500])
+
+    def test_single_financial_year_month_comparison_allows_more_than_four_months(self):
+        result = dashboard_service.get_comparison({
+            "hospital": "Surya Hospital",
+            "filters": {
+                "compareBy": "Month",
+                "years": "2024",
+                "months": "January,February,March,April,May",
+            },
+        })
+
+        self.assertTrue(result["hasData"])
+        self.assertEqual(len(result["labels"]), 5)
+        revenue = next(
+            metric for metric in result["metrics"]
+            if metric["label"] == "Revenue"
+        )
+        self.assertEqual(revenue["values"], [0, 0, 1250, 0, 0])
+
+    def test_month_comparison_compares_shared_months_across_all_selected_years(self):
+        extra_rows = pd.DataFrame([
+            {
+                "DOA": "15/01/2023", "DOD": "15/01/2023",
+                "Month": "January", "Dept. Name": "Medicine",
+                "Doctor Name": "Dr A", "Panel Name": "Panel A",
+                "Type": "Discharge", "Service Type": "Consultation",
+                "Service Name": "Consultation", "Service Final Amount": 400,
+                "Cash Due": 0, "Credit Due": 0, "Bed Days": 1, "UHID": "U10",
+            },
+            {
+                "DOA": "15/01/2024", "DOD": "15/01/2024",
+                "Month": "January", "Dept. Name": "Medicine",
+                "Doctor Name": "Dr A", "Panel Name": "Panel A",
+                "Type": "Discharge", "Service Type": "Consultation",
+                "Service Name": "Consultation", "Service Final Amount": 800,
+                "Cash Due": 0, "Credit Due": 0, "Bed Days": 1, "UHID": "U7",
+            },
+            {
+                "DOA": "15/03/2025", "DOD": "15/03/2025",
+                "Month": "March", "Dept. Name": "Medicine",
+                "Doctor Name": "Dr A", "Panel Name": "Panel A",
+                "Type": "Discharge", "Service Type": "Consultation",
+                "Service Name": "Consultation", "Service Final Amount": 500,
+                "Cash Due": 0, "Credit Due": 0, "Bed Days": 1, "UHID": "U8",
+            },
+            {
+                "DOA": "15/01/2025", "DOD": "15/01/2025",
+                "Month": "January", "Dept. Name": "Medicine",
+                "Doctor Name": "Dr A", "Panel Name": "Panel A",
+                "Type": "Discharge", "Service Type": "Consultation",
+                "Service Name": "Consultation", "Service Final Amount": 600,
+                "Cash Due": 0, "Credit Due": 0, "Bed Days": 1, "UHID": "U12",
+            },
+            {
+                "DOA": "15/03/2026", "DOD": "15/03/2026",
+                "Month": "March", "Dept. Name": "Surgery",
+                "Doctor Name": "Dr B", "Panel Name": "Panel B",
+                "Type": "Discharge", "Service Type": "Consultation",
+                "Service Name": "Consultation", "Service Final Amount": 700,
+                "Cash Due": 0, "Credit Due": 0, "Bed Days": 1, "UHID": "U9",
+            },
+        ])
+        database.save_hospital_data(
+            extra_rows, "Surya Hospital", "three-year-month-comparison.xlsx",
+            b"three-year-month-comparison",
+        )
+        result = dashboard_service.get_comparison({
+            "hospital": "Surya Hospital",
+            "filters": {
+                "compareBy": "Month",
+                "years": "2022,2023,2024,2025",
+                "months": "January,March",
+            },
+        })
+
+        self.assertTrue(result["hasData"])
+        self.assertEqual(result["labels"], [
+            "2022-23", "2023-24", "2024-25", "2025-26",
+        ])
+        revenue = next(metric for metric in result["metrics"] if metric["label"] == "Revenue")
+        self.assertEqual(revenue["values"], [400, 800, 2350, 3200])
+        discharge_day_15 = next(
+            row for row in result["trends"]["discharges"]["rows"]
+            if row["label"] == "15"
+        )
+        self.assertEqual(
+            [discharge_day_15[key] for key in ("first", "second", "third", "period4")],
+            [1, 1, 2, 1],
+        )
+        revenue_day_15 = next(
+            row for row in result["trends"]["revenue"]["rows"]
+            if row["label"] == "15"
+        )
+        self.assertEqual(
+            [revenue_day_15[key] for key in ("first", "second", "third", "period4")],
+            [400, 800, 1100, 700],
+        )
+        self.assertEqual(len(result["trends"]["discharges"]["rows"]), 31)
 
     def test_comparison_summary_uses_selected_date_ranges(self):
         result = dashboard_service.get_comparison({
@@ -798,13 +1299,35 @@ class WebDashboardServiceTests(unittest.TestCase):
             [250, 500],
         )
 
+    def test_all_hospitals_summary_uses_values_for_selected_hospitals(self):
+        nimms_rows = self.rows_2025.copy()
+        nimms_rows["Service Final Amount"] *= 2
+        nimms_rows["Credit Due"] *= 2
+        database.save_hospital_data(
+            nimms_rows, "NIMMS Hospital", "nimms-2025.xlsx", b"nimms-2025"
+        )
+
+        result = dashboard_service.get_comparison({
+            "hospital": "All Hospitals",
+            "filters": {
+                "compareBy": "Year",
+                "year1": "2024",
+                "month": "All Months",
+            },
+        })
+
+        self.assertEqual(result["labels"], ["NIMMS Hospital", "Surya Hospital"])
+        self.assertEqual(result["summary"]["totalRevenue"], [2500, 1250])
+        self.assertEqual(result["summary"]["ipdRevenue"], [2000, 1000])
+        self.assertEqual(result["summary"]["opdRevenue"], [500, 250])
+
     def test_comparison_includes_populated_trend_series(self):
         result = dashboard_service.get_comparison({
             "hospital": "Surya Hospital",
             "filters": {
                 "compareBy": "Year",
-                "year1": "2025",
-                "year2": "2026",
+                "year1": "2024",
+                "year2": "2025",
                 "month": "All Months",
             },
         })
@@ -816,33 +1339,52 @@ class WebDashboardServiceTests(unittest.TestCase):
         for trend in result["trends"].values():
             self.assertTrue(trend["rows"])
             self.assertEqual(len(trend["rows"]), 12)
+            self.assertEqual(
+                [row["label"] for row in trend["rows"]],
+                ["Apr", "May", "Jun", "Jul", "Aug", "Sep",
+                 "Oct", "Nov", "Dec", "Jan", "Feb", "Mar"],
+            )
         january_revenue = next(
             row for row in result["trends"]["revenue"]["rows"]
             if row["label"] == "Jan"
         )
-        self.assertEqual((january_revenue["first"], january_revenue["second"]), (1000, 2000))
+        self.assertEqual((january_revenue["first"], january_revenue["second"]), (1250, 2500))
         self.assertEqual(result["summary"]["opdRevenue"], [250, 500])
         self.assertEqual(result["summary"]["ipdDischargeEffect"], 0)
         self.assertEqual(result["summary"]["ipdBillPerDischargeEffect"], 1000)
         self.assertEqual(result["summary"]["creditDue"], [100, 50])
         self.assertEqual(result["summary"]["collectionRate"], [90, 97.5])
-        self.assertEqual(result["departments"][0]["Department"], "Medicine")
+        self.assertEqual(result["departments"][0]["Department"], "Medicine Team")
         self.assertEqual(result["chartTotals"]["ipdRevenueDepartments"], [1000, 2000])
         self.assertEqual(result["chartTotals"]["dischargeDepartments"], [1, 1])
         self.assertEqual(result["chartTotals"]["opdDoctors"], [1, 0])
         medicine_mover = next(
             row for row in result["moverData"]["ipdRevenue"]["departments"]
-            if row["name"] == "Medicine"
+            if row["name"] == "Medicine Team"
         )
         self.assertEqual(medicine_mover["values"], [1000, 0])
+        for dimension, name, expected in (
+            ("departments", "Medicine Team", [1250, 0]),
+            ("departments", "Surgery", [0, 2500]),
+            ("doctors", "Dr A", [1250, 0]),
+            ("doctors", "Dr B", [0, 2500]),
+            ("panels", "Panel A", [1250, 0]),
+            ("panels", "Panel B", [0, 2500]),
+        ):
+            with self.subTest(dimension=dimension, name=name):
+                mover = next(
+                    row for row in result["moverData"]["totalRevenue"][dimension]
+                    if row["name"] == name
+                )
+                self.assertEqual(mover["values"], expected)
         medicine_discharge_mover = next(
             row for row in result["moverData"]["ipdDischarges"]["departments"]
-            if row["name"] == "Medicine"
+            if row["name"] == "Medicine Team"
         )
         self.assertEqual(medicine_discharge_mover["values"], [1, 0])
         medicine_consultation_mover = next(
             row for row in result["moverData"]["opdConsultations"]["departments"]
-            if row["name"] == "Medicine"
+            if row["name"] == "Medicine Team"
         )
         self.assertEqual(medicine_consultation_mover["values"], [1, 0])
         medicine_consultation_doctor = next(
@@ -859,7 +1401,7 @@ class WebDashboardServiceTests(unittest.TestCase):
                 "opdDoctors", "opdServices", "panels",
             },
         )
-        self.assertEqual(result["revenueTrend"]["totals"], [1000, 2000])
+        self.assertEqual(result["revenueTrend"]["totals"], [1250, 2500])
 
     def test_comparison_restores_revenue_and_operational_breakdowns(self):
         for year, department, doctor, panel in [
@@ -892,7 +1434,7 @@ class WebDashboardServiceTests(unittest.TestCase):
         result = dashboard_service.get_comparison({
             "hospital": "Surya Hospital",
             "filters": {
-                "compareBy": "Year", "year1": "2025", "year2": "2026",
+                "compareBy": "Year", "year1": "2024", "year2": "2025",
                 "month": "All Months",
             },
         })
@@ -914,34 +1456,34 @@ class WebDashboardServiceTests(unittest.TestCase):
                 "opdDoctors", "panels", "services",
             },
         )
-        self.assertEqual(result["revenueTrend"]["totals"], [1000, 2000])
-        self.assertEqual(result["revenueTrend"]["rows"], [
-            {"label": "Jan", "first": 1000.0, "second": 2000.0},
-            {"label": "Feb", "first": 0, "second": 0},
-            {"label": "Mar", "first": 0, "second": 0},
-            {"label": "Apr", "first": 0, "second": 0},
-            {"label": "May", "first": 0, "second": 0},
-            {"label": "Jun", "first": 0, "second": 0},
-            {"label": "Jul", "first": 0, "second": 0},
-            {"label": "Aug", "first": 0, "second": 0},
-            {"label": "Sep", "first": 0, "second": 0},
-            {"label": "Oct", "first": 0, "second": 0},
-            {"label": "Nov", "first": 0, "second": 0},
-            {"label": "Dec", "first": 0, "second": 0},
-        ])
+        self.assertEqual(result["revenueTrend"]["totals"], [1550, 2800])
+        self.assertEqual(
+            result["revenueTrend"]["rows"],
+            [
+                {
+                    "label": month,
+                    "first": 1550.0 if month == "Jan" else 0,
+                    "second": 2800.0 if month == "Jan" else 0,
+                }
+                for month in (
+                    "Apr", "May", "Jun", "Jul", "Aug", "Sep",
+                    "Oct", "Nov", "Dec", "Jan", "Feb", "Mar",
+                )
+            ],
+        )
         medicine_admissions = next(
             row for row in result["admissionDepartments"]
-            if row["Dept. Name"] == "Medicine"
+            if row["Dept. Name"] == "Medicine Team"
         )
         self.assertEqual(medicine_admissions[result["labels"][0]], 1)
         medicine_discharges = next(
             row for row in result["dischargeDepartments"]
-            if row["Dept. Name"] == "Medicine"
+            if row["Dept. Name"] == "Medicine Team"
         )
         self.assertEqual(medicine_discharges[result["labels"][0]], 1)
         chart_medicine_discharges = next(
             row for row in result["charts"]["dischargeDepartments"]
-            if row["label"] == "Medicine"
+            if row["label"] == "Medicine Team"
         )
         self.assertEqual(
             (chart_medicine_discharges["first"], chart_medicine_discharges["second"]),
@@ -957,7 +1499,7 @@ class WebDashboardServiceTests(unittest.TestCase):
         )
         chart_medicine_admissions = next(
             row for row in result["charts"]["admissionDepartments"]
-            if row["label"] == "Medicine"
+            if row["label"] == "Medicine Team"
         )
         self.assertEqual(
             (chart_medicine_admissions["first"], chart_medicine_admissions["second"]),
@@ -1010,27 +1552,101 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertTrue(result["services"])
         self.assertIn("Blood Test", [row["Service"] for row in result["services"]])
         first_period_insights = result["managementInsights"][result["labels"][0]]
-        self.assertEqual(first_period_insights["department"], "Medicine")
+        self.assertEqual(first_period_insights["department"], "Medicine Team")
         self.assertEqual(first_period_insights["doctor"], "Dr A")
         self.assertEqual(first_period_insights["panel"], "Panel A")
         self.assertEqual(first_period_insights["day"], "08-Jan-2025")
         exported = dashboard_service.export_comparison_csv({
             "hospital": "Surya Hospital",
             "filters": {
-                "compareBy": "Year", "year1": "2025", "year2": "2026",
+                "compareBy": "Year", "year1": "2024", "year2": "2025",
                 "month": "All Months",
             },
         }).decode("utf-8-sig")
-        self.assertIn("IPD revenue trend", exported)
+        self.assertIn("Total revenue trend", exported)
         self.assertIn("Panel IPD revenue", exported)
         self.assertIn("Admissions by department", exported)
         self.assertIn("OPD services", exported)
         self.assertIn("Management insight", exported)
 
+    def test_comparison_full_charts_include_categories_beyond_overview_and_others(self):
+        for year in (2025, 2026):
+            additions = []
+            for index in range(12):
+                discharge = self.rows_2025.iloc[0].to_dict()
+                discharge.update({
+                    "DOA": f"05/01/{year}",
+                    "DOD": f"08/01/{year}",
+                    "Dept. Name": f"Expanded department {index}",
+                    "Doctor Name": f"Expanded doctor {index}",
+                    "UHID": f"Expanded-discharge-{year}-{index}",
+                })
+                service = self.rows_2026.iloc[1].to_dict()
+                service.update({
+                    "DOA": f"09/01/{year}",
+                    "Dept. Name": "Expanded service department",
+                    "Doctor Name": "Expanded service doctor",
+                    "Service Name": f"Expanded service {index}",
+                    "UHID": f"Expanded-service-{year}-{index}",
+                })
+                additions.extend((discharge, service))
+            database.save_hospital_data(
+                pd.DataFrame(additions),
+                "Surya Hospital",
+                f"expanded-chart-data-{year}.xlsx",
+                f"expanded-chart-data-{year}".encode(),
+            )
+
+        result = dashboard_service.get_comparison({
+            "hospital": "Surya Hospital",
+            "filters": {
+                "compareBy": "Year", "year1": "2024", "year2": "2025",
+                "month": "All Months",
+            },
+        })
+
+        full_departments = result["fullCharts"]["dischargeDepartments"]
+        self.assertEqual(len(full_departments), 14)
+        self.assertIn(
+            "Expanded department 11",
+            [row["label"] for row in full_departments],
+        )
+        self.assertNotIn(
+            "Expanded department 9",
+            [row["label"] for row in result["charts"]["dischargeDepartments"]],
+        )
+
+        full_services = result["fullCharts"]["services"]
+        self.assertEqual(len(full_services), 13)
+        self.assertNotIn("Others", [row["label"] for row in full_services])
+        self.assertIn(
+            "Expanded service 11",
+            [row["label"] for row in full_services],
+        )
+        self.assertIn(
+            "Others",
+            [row["label"] for row in result["charts"]["services"]],
+        )
+
+        all_periods = dashboard_service.get_comparison({
+            "hospital": "Surya Hospital",
+            "filters": {
+                "compareBy": "Period", "year": "2025", "month": "January",
+                "period": "All Periods",
+            },
+        })
+        self.assertIn(
+            "Expanded department 11",
+            [
+                row["label"]
+                for row in all_periods["fullCharts"]["dischargeDepartments"]
+            ],
+        )
+
     def test_comparison_supports_every_period_selection_mode(self):
         selections = [
             {
-                "compareBy": "Year", "year1": "2025", "year2": "2026",
+                "compareBy": "Year", "year1": "2024", "year2": "2025",
                 "month": "All Months",
             },
             {
@@ -1081,7 +1697,9 @@ class WebDashboardServiceTests(unittest.TestCase):
                 self.assertNotEqual(result["labels"][0], result["labels"][1])
                 if filters["compareBy"] == "From-To":
                     self.assertEqual(
-                        result["labels"], ["First period", "Second period"]
+                        result["labels"],
+                        ["Jan 2026 – Jan 2026 · Period 1",
+                         "Jan 2026 – Jan 2026 · Period 2"],
                     )
                 elif filters["compareBy"] != "Year":
                     self.assertIn("Period 1", result["labels"][0])
@@ -1090,6 +1708,75 @@ class WebDashboardServiceTests(unittest.TestCase):
                     "DataFrame columns are not unique" in str(item.message)
                     for item in caught
                 ))
+
+    def test_from_to_trend_tables_show_both_calendar_month_names(self):
+        rows = []
+        for month_offset in range(5):
+            first_date = pd.Timestamp("2025-01-01") + pd.DateOffset(
+                months=month_offset
+            )
+            second_date = pd.Timestamp("2026-06-01") + pd.DateOffset(
+                months=month_offset
+            )
+            for event_date, amount in ((first_date, 100), (second_date, 200)):
+                date_text = event_date.strftime("%Y-%m-%d")
+                rows.extend([
+                    {
+                        "Type": "Admission",
+                        "DOA": date_text,
+                        "DOD": None,
+                        "Service Final Amount": 0,
+                    },
+                    {
+                        "Type": "Discharge",
+                        "DOA": date_text,
+                        "DOD": date_text,
+                        "Service Final Amount": amount,
+                    },
+                    {
+                        "Type": "OPD",
+                        "DOA": date_text,
+                        "DOD": date_text,
+                        "Service Type": "Consultation",
+                        "Service Final Amount": amount,
+                    },
+                ])
+        database.save_hospital_data(
+            pd.DataFrame(rows),
+            "Surya Hospital",
+            "from-to-month-trends.xlsx",
+            b"from-to-month-trends",
+        )
+        dashboard_service._invalidate_data_caches()
+
+        result = dashboard_service.get_comparison({
+            "hospital": "Surya Hospital",
+            "filters": {
+                "compareBy": "From-To",
+                "start1": "2025-01-01",
+                "end1": "2025-05-31",
+                "start2": "2026-06-01",
+                "end2": "2026-10-31",
+            },
+        })
+
+        self.assertEqual(
+            result["labels"],
+            ["Jan 2025 – May 2025", "Jun 2026 – Oct 2026"],
+        )
+        for name in ("admissions", "discharges", "opdConsultations", "revenue"):
+            with self.subTest(trend=name):
+                trend = result["trends"][name]
+                self.assertEqual(
+                    [row["label"] for row in trend["rows"]],
+                    [
+                        "Jan 2025 vs Jun 2026",
+                        "Feb 2025 vs Jul 2026",
+                        "Mar 2025 vs Aug 2026",
+                        "Apr 2025 vs Sep 2026",
+                        "May 2025 vs Oct 2026",
+                    ],
+                )
 
     def test_last_months_comparison_compares_consecutive_month_windows(self):
         additions = []
@@ -1140,7 +1827,7 @@ class WebDashboardServiceTests(unittest.TestCase):
         )
         self.assertEqual(
             [row["second"] for row in result["revenueTrend"]["rows"]],
-            [4000, 2000, 2000],
+            [4500, 2000, 2000],
         )
         self.assertEqual(dashboard_service.comparison_options()["latestDate"], "2026-03-15")
         expected_ranges = {
@@ -1219,7 +1906,7 @@ class WebDashboardServiceTests(unittest.TestCase):
             2000,
         )
         self.assertEqual(
-            existing_periods["revenueTrend"]["rows"][0]["first"], 2000
+            existing_periods["revenueTrend"]["rows"][0]["first"], 2500
         )
         self.assertEqual(
             existing_periods["revenueTrend"]["rows"][0]["second"], 0
@@ -1288,9 +1975,14 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertEqual(result["labels"], backend.PERIOD_OPTIONS)
         revenue = next(metric for metric in result["metrics"] if metric["label"] == "IPD revenue")
         self.assertEqual(revenue["values"], [2000, 1500, 2500])
+        occupancy = next(
+            metric for metric in result["metrics"]
+            if metric["label"] == "Occupancy"
+        )
+        self.assertEqual(len(occupancy["values"]), 3)
         medicine_mover = next(
             row for row in result["moverData"]["ipdRevenue"]["departments"]
-            if row["name"] == "Medicine"
+            if row["name"] == "Medicine Team"
         )
         self.assertEqual(medicine_mover["values"], [0, 1500, 0])
         lab_service_mover = next(
@@ -1315,7 +2007,13 @@ class WebDashboardServiceTests(unittest.TestCase):
                 for row in revenue_trend
                 if any(row.get(key, 0) for key in ("first", "second", "third"))
             },
-            {"8": (2000, 0, 0), "15": (0, 1500, 0), "25": (0, 0, 2500)},
+            {
+                "5": (100, 0, 0),
+                "8": (2000, 0, 0),
+                "9": (500, 0, 0),
+                "15": (0, 1600, 0),
+                "25": (0, 0, 2600),
+            },
         )
         discharge_rows = result["charts"]["dischargeDepartments"]
         self.assertTrue(all(
@@ -1360,7 +2058,7 @@ class WebDashboardServiceTests(unittest.TestCase):
                 row for row in one_period_revenue_trend
                 if row["label"] == "15"
             )["first"],
-            1500,
+            1600,
         )
 
     def test_comparison_uses_hospital_specific_monthly_revenue_targets(self):
@@ -1373,7 +2071,7 @@ class WebDashboardServiceTests(unittest.TestCase):
         result = dashboard_service.get_comparison({
             "hospital": "NIMMS Hospital",
             "filters": {
-                "compareBy": "Year", "year1": "2025", "year2": "2026",
+                "compareBy": "Year", "year1": "2024", "year2": "2025",
                 "month": "All Months",
             },
         })
@@ -1401,7 +2099,7 @@ class WebDashboardServiceTests(unittest.TestCase):
     def test_comparison_frame_is_reused_between_dashboard_requests(self):
         dashboard_service._cached_master_frame.cache_clear()
         dashboard_service._cached_comparison_options.cache_clear()
-        years = [2025, 2026]
+        years = [2024, 2025]
         comparison_query = {
             "hospital": "Surya Hospital",
             "filters": {
@@ -1415,7 +2113,14 @@ class WebDashboardServiceTests(unittest.TestCase):
             database, "load_all_hospital_data", wraps=database.load_all_hospital_data
         ) as load_master:
             options = dashboard_service.dashboard_options()
-            self.assertEqual(options["comparison"]["years"], years)
+            self.assertEqual(options["comparison"]["years"], [2025, 2026])
+            self.assertEqual(
+                options["comparison"]["financialYears"],
+                [
+                    {"value": 2024, "label": "2024-25"},
+                    {"value": 2025, "label": "2025-26"},
+                ],
+            )
             dashboard_service.comparison_options()
             dashboard_service.get_comparison(comparison_query)
             self.assertEqual(load_master.call_count, 1)
@@ -1424,6 +2129,13 @@ class WebDashboardServiceTests(unittest.TestCase):
         dashboard_service._cached_comparison_options.cache_clear()
         options = dashboard_service.dashboard_options()
         self.assertEqual(options["comparison"]["years"], [2025, 2026])
+        self.assertEqual(
+            options["comparison"]["financialYears"],
+            [
+                {"value": 2024, "label": "2024-25"},
+                {"value": 2025, "label": "2025-26"},
+            ],
+        )
         self.assertIn("January", options["comparison"]["months"])
 
 

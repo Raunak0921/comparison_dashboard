@@ -64,18 +64,26 @@ class ModuleSelectionRouteTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn('href="/dashboard"', page)
         self.assertIn('href="/pharmacy/"', page)
-        self.assertIn("Hospital operations", page)
+        self.assertIn('href="/opd-services/"', page)
+        self.assertIn("Hospital performance", page)
         self.assertIn("Pharmacy performance", page)
+        self.assertIn("OPD Services", page)
         self.assertIn("Open hospital", page)
         self.assertIn("Open pharmacy", page)
+        self.assertIn("Open OPD services", page)
         self.assertIn('<article class="module-card hospital-card">', page)
         self.assertIn('<article class="module-card pharmacy-card">', page)
+        self.assertIn('<article class="module-card opd-services-card">', page)
         self.assertIn(
             'class="module-link" href="/dashboard" aria-label="Open hospital dashboard"',
             page,
         )
         self.assertIn(
             'class="module-link" href="/pharmacy/" aria-label="Open pharmacy dashboard"',
+            page,
+        )
+        self.assertIn(
+            'class="module-link" href="/opd-services/" aria-label="Open OPD services dashboard"',
             page,
         )
         self.assertNotIn('target="_blank"', page)
@@ -114,10 +122,10 @@ class ModuleSelectionRouteTests(unittest.TestCase):
     def test_landing_page_styles_and_script_are_available(self):
         status, _, styles = self.request("/assets/module-selector.css")
         self.assertEqual(status, 200)
-        self.assertIn("overflow: hidden", styles)
+        self.assertIn("overflow-x: hidden", styles)
         self.assertIn("100svh", styles)
         self.assertIn("repeat(2, minmax(0, 1fr))", styles)
-        self.assertIn("height: calc(100svh - 68px)", styles)
+        self.assertIn("min-height: calc(100svh - 68px)", styles)
         self.assertIn(".page-tagline", styles)
         self.assertIn("grid-template-rows: auto auto", styles)
         self.assertNotIn(".brand-tagline", styles)
@@ -152,11 +160,17 @@ class ModuleSelectionRouteTests(unittest.TestCase):
             "/assets/dashboard.css",
             "/pharmacy/app.js",
             "/pharmacy/styles.css",
+            "/opd-services/app.js",
+            "/opd-services/styles.css",
         ):
             with self.subTest(path=path):
                 status, _, body = self.request(path, cookie=cookie)
                 self.assertEqual(status, 200)
                 self.assertTrue(body)
+                if path == "/pharmacy/app.js":
+                    self.assertIn('fetch("/pharmacy/styles.css")', body)
+                if path == "/opd-services/app.js":
+                    self.assertIn("/api/opd-services", body)
 
     def test_pharmacy_server_serves_its_assets_from_its_package(self):
         httpd = ThreadingHTTPServer(
@@ -267,13 +281,13 @@ class ModuleSelectionRouteTests(unittest.TestCase):
         self.assertFalse(json.loads(body)["enabled"])
 
     def test_authentication_protects_both_modules_and_data_apis(self):
-        for path in ("/dashboard", "/pharmacy/"):
+        for path in ("/dashboard", "/pharmacy/", "/opd-services/"):
             with self.subTest(path=path):
                 status, headers, _ = self.request(path, follow_redirects=False)
                 self.assertEqual(status, 303)
                 self.assertEqual(headers.get("Location"), "/?login=required")
 
-        for path in ("/api/dashboard", "/pharmacy-api/summary"):
+        for path in ("/api/dashboard", "/pharmacy-api/summary", "/api/opd-services"):
             with self.subTest(path=path):
                 status, _, body = self.request(path)
                 self.assertEqual(status, 401)
@@ -290,11 +304,21 @@ class ModuleSelectionRouteTests(unittest.TestCase):
         self.assertIn("SameSite=Strict", headers.get("Set-Cookie"))
         self.assertEqual(json.loads(body)["username"], "manager")
 
-        for path in ("/dashboard", "/pharmacy/"):
+        with patch.object(
+            server.dashboard_service,
+            "get_opd_services",
+            return_value={"hasData": False},
+        ):
+            status, _, body = self.request("/api/opd-services", cookie=cookie)
+        self.assertEqual(status, 200)
+        self.assertFalse(json.loads(body)["hasData"])
+
+        for path in ("/dashboard", "/pharmacy/", "/opd-services/"):
             with self.subTest(authenticated_path=path):
                 status, _, page = self.request(path, cookie=cookie)
                 self.assertEqual(status, 200)
                 if path == "/dashboard":
+                    self.assertNotIn('href="/opd-services/"', page)
                     for removed_text in (
                         "HOSPITAL PERFORMANCE",
                         "Hospital operations",
@@ -302,6 +326,9 @@ class ModuleSelectionRouteTests(unittest.TestCase):
                         "EXECUTIVE VIEW",
                     ):
                         self.assertNotIn(removed_text, page)
+                elif path == "/opd-services/":
+                    self.assertIn("OPD Services", page)
+                    self.assertIn("/opd-services/app.js", page)
                 else:
                     for removed_text in (
                         "PHARMACY PERFORMANCE",

@@ -68,6 +68,18 @@ function offlinePlausibleEventDates(rows) {
       && date <= latestAllowedText);
 }
 
+function offlineFinancialYears(dates) {
+  const startYears = [...new Set(dates.map((date) => {
+    const year = Number(date.slice(0, 4));
+    const month = Number(date.slice(5, 7));
+    return year - (month < 4 ? 1 : 0);
+  }))].sort((left, right) => left - right);
+  return startYears.map((year) => ({
+    value: year,
+    label: `${year}-${String((year + 1) % 100).padStart(2, "0")}`,
+  }));
+}
+
 function offlinePeriod(date) {
   if (!date) return null;
   const day = Number(date.slice(8, 10));
@@ -137,6 +149,7 @@ function offlineDatePickerOptions(rows) {
   const sortedDates = [...dates].sort();
   return {
     years: monthsByYear.map((entry) => entry.year),
+    financialYears: offlineFinancialYears(sortedDates),
     monthsByYear,
     dateRange: {
       start: sortedDates[0] || null,
@@ -339,7 +352,6 @@ function offlineKpis(
     credit_due: offlineSum(rows, discharge, "credit"),
     arpp: discharges.length ? ipdRevenue / discharges.length : 0,
     per_day_patient_charge: bedDays ? ipdRevenue / bedDays : 0,
-    per_day_revenue: selectedDays ? (ipdRevenue + opdRevenue) / selectedDays : 0,
     opd_consultation: offlineConsultationCount(rows, schemaRows),
     admissions,
     discharges: discharges.length,
@@ -528,6 +540,9 @@ function offlineCharts(
     opdDoctors: offlineRanked(offlineGroup(
       rows, isConsultation, "doctor",
     )),
+    opdDepartments: offlineRanked(offlineGroup(
+      rows, isConsultation, "department",
+    )),
     opdServices: services,
     panels,
     periodRevenue: periodRevenueRows,
@@ -550,6 +565,9 @@ function offlineCharts(
         value: totalFor(
           isConsultation, "doctor",
         ),
+      },
+      opdDepartments: {
+        value: totalFor(isConsultation, "department"),
       },
       opdServices: { value: trendTotal(services) },
       periodRevenue: { value: trendTotal(periodRevenueRows) },
@@ -627,12 +645,20 @@ function offlineDashboard(query) {
 
 function offlineComparisonOptions() {
   const dates = window.__OFFLINE_DATA__.comparison;
-  if (dates) return dates;
+  if (dates) {
+    return {
+      ...dates,
+      financialYears: dates.financialYears || offlineFinancialYears(
+        offlinePlausibleEventDates(window.__OFFLINE_DATA__.rows),
+      ),
+    };
+  }
 
   const plausibleDates = offlinePlausibleEventDates(window.__OFFLINE_DATA__.rows).sort();
   const latestDate = plausibleDates.at(-1) || null;
   return {
     years: [...new Set(plausibleDates.map((date) => Number(date.slice(0, 4))))].sort((a, b) => a - b),
+    financialYears: offlineFinancialYears(plausibleDates),
     months: [...new Set(plausibleDates.map((date) => Number(date.slice(5, 7))))]
       .sort((a, b) => a - b)
       .map((month) => OFFLINE_MONTHS[month - 1]),
@@ -649,9 +675,10 @@ function offlineComparisonRange(filters, side) {
     const year = Number(filters[`year${side}`]);
     if (filters.month && filters.month !== "All Months") {
       const month = OFFLINE_MONTHS.indexOf(filters.month) + 1;
-      return [makeDate(year, month, 1), makeDate(year, month, monthDays(year, month))];
+      const calendarYear = year + (month < 4 ? 1 : 0);
+      return [makeDate(calendarYear, month, 1), makeDate(calendarYear, month, monthDays(calendarYear, month))];
     }
-    return [`${year}-01-01`, `${year}-12-31`];
+    return [makeDate(year, 4, 1), makeDate(year + 1, 3, 31)];
   }
   if (mode === "Month") {
     const year = Number(filters.year);
@@ -694,9 +721,16 @@ function offlineComparisonRange(filters, side) {
 
 function offlinePeriodRows(rows, filters, side) {
   const mode = filters.compareBy;
-  if (mode === "Year" || mode === "Month" || mode === "Week" || mode === "Period") {
-    const year = Number(mode === "Year" ? filters[`year${side}`] : filters.year);
-    const month = mode === "Year" ? filters.month : mode === "Month"
+  if (mode === "Year") {
+    const [start, end] = offlineComparisonRange(filters, side);
+    return rows.filter((row) => {
+      const date = offlineEventDate(row);
+      return date && date >= start && date <= end;
+    });
+  }
+  if (mode === "Month" || mode === "Week" || mode === "Period") {
+    const year = Number(filters.year);
+    const month = mode === "Month"
       ? filters[`month${side}`] : filters.month;
     const week = mode === "Week" ? Number(filters[`week${side}`]) : null;
     const period = mode === "Period" ? filters[`period${side}`] : null;
@@ -913,7 +947,7 @@ function offlineComparison(rows, query) {
     period2: OFFLINE_PERIODS[OFFLINE_PERIODS.length - 1],
   };
   const summary = offlineComparisonSummary(metrics, moverData, summaryFilters);
-  const revenueValues = metrics.find((metric) => metric.label === "IPD revenue")?.values || [];
+  const revenueValues = metrics.find((metric) => metric.label === "Revenue")?.values || [];
   return {
     ...base,
     labels: OFFLINE_PERIODS,
@@ -926,9 +960,9 @@ function offlineComparison(rows, query) {
     charts,
     trends,
     revenueTrend: {
-      title: "IPD revenue by billing period",
+      title: "Total revenue by billing period",
       rows: [{
-        label: "IPD revenue",
+        label: "Total revenue",
         ...Object.fromEntries(seriesKeys.map((key, index) => [key, revenueValues[index] || 0])),
       }],
       totals: revenueValues,
@@ -962,8 +996,14 @@ function offlineComparisonPair(rows, query) {
   const [range1, range2] = [offlineComparisonRange(filters, "1"), offlineComparisonRange(filters, "2")];
   let labels;
   if (filters.compareBy === "Year") {
-    labels = [filters.month && filters.month !== "All Months" ? `${filters.month} ${filters.year1}` : String(filters.year1),
-      filters.month && filters.month !== "All Months" ? `${filters.month} ${filters.year2}` : String(filters.year2)];
+    labels = ["1", "2"].map((side) => {
+      const year = Number(filters[`year${side}`]);
+      if (filters.month && filters.month !== "All Months") {
+        const month = OFFLINE_MONTHS.indexOf(filters.month) + 1;
+        return `${filters.month} ${year + (month < 4 ? 1 : 0)}`;
+      }
+      return `${year}-${String((year + 1) % 100).padStart(2, "0")}`;
+    });
   } else if (filters.compareBy === "Month") labels = [filters.month1, filters.month2];
   else if (filters.compareBy === "Last Months") {
     labels = [range1, range2].map(([start, end]) => {
@@ -1075,7 +1115,7 @@ function offlineComparisonPair(rows, query) {
     admissions: offlineComparisonCountTrend(first, second, filters, "Admission", "IPD admission"),
     discharges: offlineComparisonCountTrend(first, second, filters, "Discharge", "IPD discharge"),
     opdConsultations: offlineComparisonCountTrend(first, second, filters, "opd", "OPD consultation"),
-    revenue: offlineComparisonCountTrend(first, second, filters, "revenue", "IPD revenue"),
+    revenue: offlineComparisonCountTrend(first, second, filters, "revenue", "Total revenue"),
   };
   const moverData = {
     ipdRevenue: {
@@ -1193,12 +1233,12 @@ function offlineComparisonCountTrend(first, second, filters, kind, titleName) {
           type === "OPD"
           && String(offlineField(row, "serviceType") || "").toLowerCase() === "consultation"
         )) return;
-      } else if (type !== (kind === "revenue" ? "Discharge" : kind)) return;
+      } else if (kind === "revenue" ? !["Discharge", "OPD"].includes(type) : type !== kind) return;
       const date = offlineEventDate(row);
       if (!date) return;
       let key;
       if (monthly) {
-        key = Number(date.slice(5, 7));
+        key = ((Number(date.slice(5, 7)) - 4 + 12) % 12) + 1;
       } else if (longRange) {
         key = monthNumber(date) - monthNumber(range[0]) + 1;
       } else {
@@ -1221,7 +1261,8 @@ function offlineComparisonCountTrend(first, second, filters, kind, titleName) {
       const absoluteMonth = year * 12 + month - 1 + index;
       return `${OFFLINE_MONTHS[absoluteMonth % 12].slice(0, 3)} ${Math.floor(absoluteMonth / 12)}`;
     }
-    return monthly ? OFFLINE_MONTHS[index].slice(0, 3)
+    return monthly
+      ? OFFLINE_MONTHS[(index + 3) % 12].slice(0, 3)
       : longRange ? `Month ${number}` : String(number);
   });
   return {
@@ -1239,14 +1280,20 @@ function offlineComparisonCountTrend(first, second, filters, kind, titleName) {
 function offlineComparisonTrend(first, second, filters, labels) {
   const mode = filters.compareBy;
   const trendFor = (rows, side) => {
-    const eligible = rows.filter((row) => offlineField(row, "type") === "Discharge"
-      && offlineField(row, "dod"));
+    const eligible = rows.filter((row) => {
+      const type = offlineField(row, "type");
+      return (type === "Discharge" && offlineField(row, "dod"))
+        || (type === "OPD" && offlineField(row, "doa"));
+    });
     const grouped = new Map();
     eligible.forEach((row) => {
-      const date = offlineField(row, "dod");
+      const date = offlineField(row, "type") === "Discharge"
+        ? offlineField(row, "dod")
+        : offlineField(row, "doa");
       let key;
       if (mode === "Year" || mode === "From-To") {
-        key = mode === "Year" ? OFFLINE_MONTHS[Number(date.slice(5, 7)) - 1].slice(0, 3)
+        key = mode === "Year"
+          ? OFFLINE_MONTHS[Number(date.slice(5, 7)) - 1].slice(0, 3)
           : `${OFFLINE_MONTHS[Number(date.slice(5, 7)) - 1].slice(0, 3)} ${date.slice(0, 4)}`;
       } else if (mode === "Last Months") {
         const range = offlineComparisonRange(filters, side);
@@ -1262,7 +1309,12 @@ function offlineComparisonTrend(first, second, filters, labels) {
       else key = filters[`date${side}`];
       grouped.set(key, (grouped.get(key) || 0) + Number(offlineField(row, "amount") || 0));
     });
-    if (mode === "Year") return new Map(OFFLINE_MONTHS.map((month) => [month.slice(0, 3), grouped.get(month.slice(0, 3)) || 0]));
+    if (mode === "Year") {
+      const fiscalMonths = [...OFFLINE_MONTHS.slice(3), ...OFFLINE_MONTHS.slice(0, 3)];
+      return new Map(fiscalMonths.map((month) => [
+        month.slice(0, 3), grouped.get(month.slice(0, 3)) || 0,
+      ]));
+    }
     if (mode === "Last Months") {
       const currentRange = offlineComparisonRange(filters, "2");
       const [year, month] = currentRange[0].split("-").map(Number);
@@ -1280,22 +1332,23 @@ function offlineComparisonTrend(first, second, filters, labels) {
   };
   const left = trendFor(first, "1");
   const right = trendFor(second, "2");
-  const order = mode === "Year" ? OFFLINE_MONTHS.map((month) => month.slice(0, 3))
+  const order = mode === "Year"
+    ? [...OFFLINE_MONTHS.slice(3), ...OFFLINE_MONTHS.slice(0, 3)].map((month) => month.slice(0, 3))
     : mode === "Last Months" ? [...right.keys()]
     : mode === "Month" || mode === "Period" ? OFFLINE_PERIODS
       : mode === "Week" ? [1, 2, 3, 4, 5].map((week) => `Week ${week}`)
         : [...new Set([...left.keys(), ...right.keys()])];
   const title = {
-    Year: "IPD revenue trend by month", Month: "IPD revenue trend by billing period",
-    "Last Months": "IPD revenue trend by month",
-    Week: "IPD revenue by week", Period: "IPD revenue by billing period",
-    Date: "IPD revenue on selected dates", "From-To": "IPD revenue trend by month",
-  }[mode] || "IPD revenue trend";
+    Year: "Total revenue trend by month", Month: "Total revenue trend by billing period",
+    "Last Months": "Total revenue trend by month",
+    Week: "Total revenue by week", Period: "Total revenue by billing period",
+    Date: "Total revenue on selected dates", "From-To": "Total revenue trend by month",
+  }[mode] || "Total revenue trend";
   return {
     title,
     rows: order.map((label) => ({ label, first: left.get(label) || 0, second: right.get(label) || 0 })),
     totals: [first, second].map((rows) => offlineSum(rows,
-      (row) => offlineField(row, "type") === "Discharge", "amount")),
+      (row) => ["Discharge", "OPD"].includes(offlineField(row, "type")), "amount")),
   };
 }
 

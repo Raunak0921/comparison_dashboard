@@ -372,7 +372,13 @@ def opd_consultation_records(df):
     return df.loc[opd_rows & consultation].copy()
 
 
-def calculate_kpis(df, total_beds=TOTAL_BEDS, target=DEFAULT_TARGET):
+def calculate_kpis(
+    df,
+    total_beds=TOTAL_BEDS,
+    target=DEFAULT_TARGET,
+    period_start=None,
+    period_end=None,
+):
     revenues = revenue_totals(df)
     revenue = revenues["total"]
     report_type = df["Type"].astype(str).str.strip().str.casefold()
@@ -386,22 +392,50 @@ def calculate_kpis(df, total_beds=TOTAL_BEDS, target=DEFAULT_TARGET):
     admissions = len(df[df["Type"] == "Admission"])
     discharges = len(discharge_df)
 
-    bed_days = discharge_df["Bed Days"].sum()
+    bed_days = pd.to_numeric(
+        discharge_df["Bed Days"], errors="coerce"
+    ).fillna(0).sum()
     alos = bed_days / discharges if discharges else 0
 
-    doa = (
-        _coerce_datetime(df["DOA"])
-        if "DOA" in df.columns else None
-    )
-    days = doa.dt.date.nunique() if doa is not None else 0
-    occupancy_discharge = discharge_df.copy()
-    occupancy_discharge["Bed Days"] = pd.to_numeric(
-        occupancy_discharge["Bed Days"], errors="coerce"
-    ).fillna(0)
-    occupied_bed_days = occupancy_discharge["Bed Days"].sum()
+    occupied_bed_days = 0.0
+    start = _coerce_datetime(pd.Series([period_start])).iloc[0] if period_start is not None else None
+    end = _coerce_datetime(pd.Series([period_end])).iloc[0] if period_end is not None else None
+    if start is not None and not pd.isna(start):
+        start = start.normalize()
+    if end is not None and not pd.isna(end):
+        end = end.normalize()
+
+    if {"DOA", "DOD"}.issubset(discharge_df.columns):
+        doa_values = _coerce_datetime(discharge_df["DOA"])
+        dod_values = _coerce_datetime(discharge_df["DOD"])
+        fallback_bed_days = pd.to_numeric(
+            discharge_df["Bed Days"], errors="coerce"
+        ).fillna(0)
+        for index in discharge_df.index:
+            doa = doa_values.loc[index]
+            dod = dod_values.loc[index]
+            if pd.notna(doa) and pd.notna(dod):
+                doa = pd.Timestamp(doa).normalize()
+                dod = pd.Timestamp(dod).normalize()
+                overlap_start = max(doa, start) if start is not None else doa
+                overlap_end = min(dod, end) if end is not None else dod
+                occupied_bed_days += max(
+                    (overlap_end - overlap_start).days,
+                    0,
+                )
+            elif index in fallback_bed_days.index:
+                occupied_bed_days += max(float(fallback_bed_days.loc[index]), 0)
+    else:
+        occupied_bed_days = bed_days
+
+    if start is not None and end is not None:
+        selected_days = max((end - start).days + 1, 1)
+    else:
+        selected_days = 0
+    available_bed_days = total_beds * selected_days
     occupancy = (
-        occupied_bed_days / (total_beds * days) * 100
-        if days and total_beds else 0
+        occupied_bed_days / available_bed_days * 100
+        if available_bed_days and total_beds else 0
     )
 
     achievement = revenue / target * 100 if target else 0
@@ -415,7 +449,7 @@ def calculate_kpis(df, total_beds=TOTAL_BEDS, target=DEFAULT_TARGET):
         "opd_consultation": opd_consultation,
         "admissions": admissions,
         "discharges": discharges,
-        "bed_days": bed_days,
+        "bed_days": occupied_bed_days,
         "alos": alos,
         "occupancy": occupancy,
         "achievement": achievement,
@@ -434,7 +468,12 @@ def monthly_revenue_target(hospital):
     return DEFAULT_TARGET
 
 
-def calculate_dashboard_metrics(filtered_df, hospital):
+def calculate_dashboard_metrics(
+    filtered_df,
+    hospital,
+    period_start=None,
+    period_end=None,
+):
     hospital_name = str(hospital).strip().casefold()
     if hospital_name == "nimms hospital":
         total_beds = 50
@@ -443,7 +482,11 @@ def calculate_dashboard_metrics(filtered_df, hospital):
     else:
         total_beds = TOTAL_BEDS
     kpis = calculate_kpis(
-        filtered_df, total_beds, monthly_revenue_target(hospital)
+        filtered_df,
+        total_beds,
+        monthly_revenue_target(hospital),
+        period_start,
+        period_end,
     )
     opd_gross, opd_discount = opd_gross_and_discount(filtered_df)
     kpis["opd_gross_amount"] = opd_gross
@@ -717,8 +760,14 @@ def admission_uhid_breakdown(df):
 def opd_uhid_breakdown(df):
     empty_daily = pd.DataFrame(columns=["Date", "UHID Count"])
     empty_doctor = pd.DataFrame(columns=["Doctor Name", "UHID Count"])
+    empty_department = pd.DataFrame(columns=["Dept. Name", "UHID Count"])
     if not {"Type", "Service Type"}.issubset(df.columns):
-        return {"daily": empty_daily, "doctor": empty_doctor, "total": 0}
+        return {
+            "daily": empty_daily,
+            "doctor": empty_doctor,
+            "department": empty_department,
+            "total": 0,
+        }
 
     consultation = opd_consultation_records(df)
     total = len(consultation)
@@ -750,7 +799,26 @@ def opd_uhid_breakdown(df):
     else:
         doctor = empty_doctor
 
-    return {"daily": daily, "doctor": doctor, "total": total}
+    if "Dept. Name" in consultation.columns:
+        consultation["Dept. Name"] = (
+            consultation["Dept. Name"].fillna("").astype(str).str.strip()
+            .replace("", "Unknown / Not Assigned")
+        )
+        department = (
+            consultation.groupby("Dept. Name")
+            .size()
+            .reset_index(name="UHID Count")
+            .sort_values("UHID Count", ascending=False)
+        )
+    else:
+        department = empty_department
+
+    return {
+        "daily": daily,
+        "doctor": doctor,
+        "department": department,
+        "total": total,
+    }
 
 
 def opd_service_records(df):

@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from comparison import backend, database, report_combiner
+from comparison import backend, database, hospital_preferences, report_combiner
 
 
 _OFFLINE_ROW_COLUMNS = [
@@ -23,7 +23,7 @@ _OFFLINE_ROW_COLUMNS = [
     "Cash Due", "Credit Due", "Bed Days", "Service Amount",
 ]
 _REPORT_UPLOAD_LOCK = threading.RLock()
-_KNOWN_HOSPITALS = ("NIMMS Hospital", "Surya Hospital", "Default Hospital")
+_KNOWN_HOSPITALS = ("NIMMS Hospital", "Surya Hospital")
 
 
 def _json_value(value):
@@ -62,8 +62,11 @@ def export_interactive_html():
     offline_datasets = []
     offline_rows = []
     for item in datasets:
-        frame = backend.clean_data(
-            database.load_hospital_data(dataset_id=item["dataset_id"])
+        frame = hospital_preferences.apply_hospital_preferences(
+            backend.clean_data(
+                database.load_hospital_data(dataset_id=item["dataset_id"])
+            ),
+            item["hospital_name"],
         )
         date_range = backend.data_date_range(frame)
         offline_datasets.append({
@@ -103,11 +106,17 @@ def export_interactive_html():
             offline_rows.append(record)
 
     prediction_cache = _offline_prediction_cache(datasets)
+    export_comparison = comparison_options()
+    export_comparison = {
+        key: value
+        for key, value in export_comparison.items()
+        if key not in ("financialYears", "dateRange")
+    }
     bundle = {
         "datasets": offline_datasets,
         "rows": offline_rows,
         "periods": backend.PERIOD_OPTIONS,
-        "comparison": comparison_options(),
+        "comparison": export_comparison,
         "predictions": prediction_cache,
     }
     compressed = zlib.compress(
@@ -291,15 +300,28 @@ def _master_frame():
 
 @lru_cache(maxsize=16)
 def _cached_dataset_frame(dataset_id, version):
-    frame = backend.clean_data(database.load_hospital_data(dataset_id=dataset_id))
+    hospital_name = next(
+        (
+            item["hospital_name"] for item in _dataset_metadata()
+            if item["dataset_id"] == dataset_id
+        ),
+        None,
+    )
+    frame = hospital_preferences.apply_hospital_preferences(
+        backend.clean_data(database.load_hospital_data(dataset_id=dataset_id)),
+        hospital_name,
+    )
     frame["__comparison_event_date"] = backend.comparison_event_dates(frame)
     return frame
 
 
 @lru_cache(maxsize=16)
 def _cached_hospital_frame(hospital_name, version):
-    frame = backend.clean_data(
-        database.load_hospital_data(hospital_name=hospital_name)
+    frame = hospital_preferences.apply_hospital_preferences(
+        backend.clean_data(
+            database.load_hospital_data(hospital_name=hospital_name)
+        ),
+        hospital_name,
     )
     frame["__comparison_event_date"] = backend.comparison_event_dates(frame)
     return frame
@@ -307,7 +329,9 @@ def _cached_hospital_frame(hospital_name, version):
 
 @lru_cache(maxsize=4)
 def _cached_master_frame(version):
-    frame = backend.clean_data(database.load_all_hospital_data())
+    frame = hospital_preferences.apply_hospital_preferences(
+        backend.clean_data(database.load_all_hospital_data())
+    )
     frame["__comparison_event_date"] = backend.comparison_event_dates(frame)
     return frame
 
@@ -336,6 +360,19 @@ def _plausible_event_dates(frame, today=None):
     ]
 
 
+def _financial_year_options(dates):
+    if dates.empty:
+        return []
+    start_years = sorted({
+        int(year) - (1 if month < 4 else 0)
+        for year, month in zip(dates.dt.year, dates.dt.month)
+    })
+    return [
+        {"value": year, "label": f"{year}-{(year + 1) % 100:02d}"}
+        for year in start_years
+    ]
+
+
 def _date_picker_options(frame, today=None):
     dates = _plausible_event_dates(frame, today)
     year_months = []
@@ -358,6 +395,7 @@ def _date_picker_options(frame, today=None):
             })
     return {
         "years": [item["year"] for item in year_months],
+        "financialYears": _financial_year_options(dates),
         "monthsByYear": year_months,
         "dateRange": {
             "start": dates.min().strftime("%Y-%m-%d") if not dates.empty else None,
@@ -594,7 +632,12 @@ def dashboard_options():
     }
     report_hospitals = database.list_report_hospital_names()
     hospitals = sorted(
-        dataset_hospitals | set(report_hospitals) | set(_KNOWN_HOSPITALS)
+        {
+            hospital for hospital in (
+                dataset_hospitals | set(report_hospitals) | set(_KNOWN_HOSPITALS)
+            )
+            if hospital != "Default Hospital"
+        }
     )
     result = {
         "datasets": datasets,
@@ -618,6 +661,7 @@ def dashboard_options():
             dateRange=None,
             dateOptions={
                 "years": [],
+                "financialYears": [],
                 "monthsByYear": [],
                 "dateRange": {"start": None, "end": None},
             },
@@ -634,6 +678,7 @@ def _cached_comparison_options(version):
     available_months = set(int(month) for month in dates.dt.month.unique())
     return {
         "years": sorted(int(year) for year in dates.dt.year.unique()),
+        "financialYears": _financial_year_options(dates),
         "months": [
             pd.Timestamp(2000, month, 1).strftime("%B")
             for month in range(1, 13)
@@ -786,6 +831,9 @@ def _dashboard_charts(frame, kpis, month_filter, monthly_target=None,
         ),
         "ipdRevenueDoctors": _group_top(ipd["doctor"], "Name", "IPD Revenue"),
         "opdDoctors": _group_top(opd_breakdown["doctor"], "Doctor Name", "UHID Count"),
+        "opdDepartments": _group_top(
+            opd_breakdown["department"], "Dept. Name", "UHID Count"
+        ),
         "opdServices": _group_top(services, "Service Name", "Count"),
         "panels": _records(panels),
         "periodRevenue": _records(
@@ -828,6 +876,9 @@ def _dashboard_charts(frame, kpis, month_filter, monthly_target=None,
         "ipdRevenueDoctors": {"value": ipd["total"]},
         "opdDoctors": {
             "value": _sum_column(opd_breakdown["doctor"], "UHID Count")
+        },
+        "opdDepartments": {
+            "value": _sum_column(opd_breakdown["department"], "UHID Count")
         },
         "opdServices": {"value": _sum_column(services, "Count")},
         "periodRevenue": {"value": _sum_records(charts["periodRevenue"], "value")},
@@ -912,6 +963,194 @@ def get_dashboard(query):
     )
 
 
+def get_opd_services(query):
+    if not isinstance(query, dict):
+        raise ValueError("OPD service filters must be an object.")
+
+    frame = _master_frame()
+    report_types = (
+        frame["Type"].fillna("").astype(str).str.strip().str.casefold()
+        if "Type" in frame
+        else pd.Series("", index=frame.index, dtype="object")
+    )
+    all_opd = frame.loc[report_types.eq("opd")].copy()
+    hospitals = sorted(
+        name
+        for name in (
+            all_opd["hospital_name"].dropna().astype(str).str.strip().unique()
+            if "hospital_name" in all_opd else []
+        )
+        if name and name != "Default Hospital"
+    )
+
+    requested_hospital = str(query.get("hospital") or "All Hospitals").strip()
+    if requested_hospital.casefold() == "all hospitals":
+        selected_hospital = "All Hospitals"
+    else:
+        selected_hospital = next(
+            (
+                hospital for hospital in hospitals
+                if hospital.casefold() == requested_hospital.casefold()
+            ),
+            None,
+        )
+        if selected_hospital is None:
+            raise ValueError("The selected hospital is not available.")
+
+    hospital_opd = _hospital_scope(all_opd, selected_hospital)
+    event_dates = backend.comparison_event_dates(hospital_opd)
+    latest_plausible_date = (
+        pd.Timestamp.today().normalize() + pd.Timedelta(days=366)
+    )
+    plausible_date_mask = (
+        event_dates.notna()
+        & event_dates.dt.year.ge(2000)
+        & event_dates.le(latest_plausible_date)
+    )
+    hospital_opd = hospital_opd.loc[plausible_date_mask].copy()
+    hospital_opd["_opd_event_date"] = event_dates.loc[
+        plausible_date_mask
+    ].to_numpy()
+    available_dates = hospital_opd["_opd_event_date"].dropna()
+    date_range = {
+        "start": available_dates.min().strftime("%Y-%m-%d")
+        if not available_dates.empty else None,
+        "end": available_dates.max().strftime("%Y-%m-%d")
+        if not available_dates.empty else None,
+    }
+
+    start_date = query.get("startDate")
+    end_date = query.get("endDate")
+    if bool(start_date) != bool(end_date):
+        raise ValueError("Both range start and end dates are required.")
+    if start_date:
+        try:
+            start = pd.Timestamp(start_date).normalize()
+            end = pd.Timestamp(end_date).normalize()
+        except (TypeError, ValueError) as error:
+            raise ValueError("The selected date range is invalid.") from error
+        if pd.isna(start) or pd.isna(end) or end < start:
+            raise ValueError("The selected date range is invalid.")
+        if not date_range["start"] or not date_range["end"]:
+            raise ValueError("No dated OPD service data is available.")
+        if (
+            start < pd.Timestamp(date_range["start"])
+            or end > pd.Timestamp(date_range["end"])
+        ):
+            raise ValueError(
+                "Choose dates within the available OPD data range "
+                f"({date_range['start']} to {date_range['end']})."
+            )
+        filtered = backend.filter_comparison_range(hospital_opd, start, end)
+        period_start, period_end = start, end
+    else:
+        filtered = hospital_opd
+        period_start = (
+            pd.Timestamp(date_range["start"]) if date_range["start"] else None
+        )
+        period_end = (
+            pd.Timestamp(date_range["end"]) if date_range["end"] else None
+        )
+
+    amounts = backend.service_final_amounts(filtered)
+    if "UHID" in filtered:
+        patient_ids = filtered["UHID"].fillna("").astype(str).str.strip()
+        patient_mask = patient_ids.ne("")
+        patient_rows = filtered.loc[patient_mask]
+        patient_ids = patient_ids.loc[patient_mask]
+        if "hospital_name" in patient_rows:
+            patient_ids = (
+                patient_rows["hospital_name"].fillna("").astype(str).str.strip()
+                + "\0" + patient_ids
+            )
+        unique_patients = int(patient_ids.nunique())
+    else:
+        unique_patients = 0
+    revenue = backend.precise_sum(amounts)
+    period_days = (
+        (period_end - period_start).days + 1
+        if period_start is not None and period_end is not None
+        else 0
+    )
+
+    def grouped_revenue(column):
+        if filtered.empty or column not in filtered:
+            return []
+        labels = (
+            filtered[column].fillna("").astype(str).str.strip()
+            .replace("", "Unknown / Not Assigned")
+        )
+        grouped = pd.DataFrame({"label": labels, "value": amounts})
+        grouped = (
+            grouped.groupby("label", as_index=False, sort=False)["value"]
+            .sum()
+            .sort_values("value", ascending=False, kind="stable")
+        )
+        return _records(grouped)
+
+    def grouped_dimensions(column):
+        if filtered.empty or column not in filtered:
+            return []
+        labels = (
+            filtered[column].fillna("").astype(str).str.strip()
+            .replace("", "Unknown / Not Assigned")
+        )
+        grouped = pd.DataFrame({
+            "label": labels,
+            "revenue": amounts,
+            "services": 1,
+        })
+        grouped = grouped.groupby("label", as_index=False, sort=False).agg(
+            revenue=("revenue", "sum"),
+            services=("services", "sum"),
+        )
+        return _records(
+            grouped.sort_values("revenue", ascending=False, kind="stable")
+        )
+
+    trend_rows = filtered.loc[
+        filtered["_opd_event_date"].notna(), ["_opd_event_date"]
+    ].copy()
+    if not trend_rows.empty:
+        trend_rows["label"] = trend_rows["_opd_event_date"].dt.to_period("M").astype(str)
+        trend_rows["value"] = amounts.loc[trend_rows.index]
+        trend = _records(
+            trend_rows.groupby("label", as_index=False, sort=True)["value"].sum()
+        )
+    else:
+        trend = []
+
+    service_types = grouped_revenue("Service Type")
+    services = grouped_revenue("Service Name")
+
+    return _json_value({
+        "hasData": not hospital_opd.empty,
+        "hospital": selected_hospital,
+        "hospitals": hospitals,
+        "dateRange": date_range,
+        "recordCount": len(filtered),
+        "kpis": {
+            "opdRevenue": revenue,
+            "revenuePerDay": revenue / period_days if period_days else 0,
+            "servicesPerDay": len(filtered) / period_days if period_days else 0,
+            "uniquePatients": unique_patients,
+            "serviceCount": len(filtered),
+            "averageRevenuePerPatient": (
+                revenue / unique_patients if unique_patients else 0
+            ),
+            "averageRevenuePerService": revenue / len(filtered) if len(filtered) else 0,
+        },
+        "charts": {
+            "monthlyRevenue": trend,
+            "serviceTypes": service_types,
+            "services": services,
+            "byDoctor": grouped_dimensions("Doctor Name"),
+            "byDepartment": grouped_dimensions("Dept. Name"),
+            "byPanel": grouped_dimensions("Panel Name"),
+        },
+    })
+
+
 @lru_cache(maxsize=16)
 def _get_dashboard_cached(
     hospital_name, months, periods, start_date, end_date, dataset_id, version,
@@ -990,7 +1229,12 @@ def _get_dashboard_cached(
         occupancy_rows.loc[
             ~doa_dates.between(selected_start, selected_end).fillna(False), "DOA"
         ] = pd.NaT
-    kpis = backend.calculate_dashboard_metrics(occupancy_rows, hospital_name)
+    kpis = backend.calculate_dashboard_metrics(
+        occupancy_rows,
+        hospital_name,
+        selected_start,
+        selected_end,
+    )
     monthly_target = backend.monthly_revenue_target(hospital_name)
     if not start_date and min_date is None:
         target_by_period = dict.fromkeys(backend.PERIOD_OPTIONS, 0.0)
@@ -1017,16 +1261,6 @@ def _get_dashboard_cached(
     kpis["arpp"] = _ratio(kpis["ipd_revenue"], kpis["discharges"])
     kpis["per_day_patient_charge"] = _ratio(
         kpis["ipd_revenue"], kpis["bed_days"]
-    )
-    kpis["per_day_revenue"] = _ratio(
-        kpis["revenue"],
-        _dashboard_selected_days(
-            frame,
-            months,
-            periods,
-            selected_start,
-            selected_end,
-        ),
     )
     return _json_value({
         "hasData": True,
@@ -1077,16 +1311,22 @@ def _get_dashboard_cached(
 def _comparison_period_frame(frame, filters, side):
     mode = filters.get("compareBy", "Year")
     if mode == "Year":
-        return backend.filter_dashboard_comparison(
-            frame,
-            int(filters[f"year{side}"]),
-            month=filters.get("month"),
-        )
+        start, end = _comparison_target_range(filters, side)
+        return backend.filter_comparison_range(frame, start, end)
     if mode == "Month":
-        month_name = filters[f"month{side}"]
-        return backend.filter_dashboard_comparison(
-            frame, int(filters["year"]), month=month_name
-        )
+        ranges = _comparison_month_ranges(filters, side)
+        frames = []
+        for start, _ in ranges:
+            month_name = start.strftime("%B")
+            frames.append(
+                backend.filter_dashboard_comparison(
+                    frame, start.year, month=month_name,
+                )
+            )
+        frames = [item for item in frames if not item.empty]
+        if not frames:
+            return frame.iloc[0:0].copy()
+        return pd.concat(frames).drop_duplicates()
     if mode == "Last Months":
         start, end = _comparison_target_range(filters, side)
         return backend.filter_comparison_range(frame, start, end)
@@ -1134,6 +1374,24 @@ def _comparison_period_days(filters, frames=None):
     """Days in each selected range, stopping at the last day that has data."""
     days = []
     for index, side in enumerate(("1", "2")):
+        if filters.get("compareBy") == "Month":
+            ranges = _comparison_month_ranges(filters, side)
+            if frames is not None and not frames[index].empty:
+                dates = pd.to_datetime(
+                    backend.comparison_event_dates(frames[index]), errors="coerce"
+                ).dropna()
+                if not dates.empty:
+                    latest = dates.max().normalize()
+                    ranges = [
+                        (start, min(end, latest))
+                        for start, end in ranges
+                        if start <= latest
+                    ]
+            days.append(max(sum(
+                (end - start).days + 1
+                for start, end in ranges
+            ), 1))
+            continue
         start, end = _comparison_target_range(filters, side)
         rows = frames[index] if frames is not None else None
         if rows is not None and not rows.empty:
@@ -1147,6 +1405,18 @@ def _comparison_period_days(filters, frames=None):
 
 
 def _comparison_period_ranges(filters):
+    if filters.get("compareBy") == "Month":
+        return [
+            [
+                min(start for start, _ in ranges).strftime("%Y-%m-%d"),
+                max(end for _, end in ranges).strftime("%Y-%m-%d"),
+            ]
+            for ranges in (
+                _comparison_month_ranges(filters, "1"),
+                _comparison_month_ranges(filters, "2"),
+            )
+            if ranges
+        ]
     return [
         [start.strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d")]
         for start, end in (
@@ -1309,6 +1579,44 @@ def _comparison_breakdown(first, second, labels, dimension, report_type,
     return rows
 
 
+def _comparison_total_revenue_rows(first, second, labels, dimension):
+    dimension_columns = {
+        "Dept. Name": ("Dept. Name", "Department"),
+        "Doctor Name": ("Doctor Name", "Doctor"),
+        "Panel Name": ("Panel Name", "Panel"),
+    }
+    columns = dimension_columns.get(dimension, (dimension,))
+    grouped = []
+    for frame in (first, second):
+        column = next((name for name in columns if name in frame), None)
+        if "Type" not in frame or column is None:
+            grouped.append({})
+            continue
+        report_types = frame["Type"].fillna("").astype(str).str.strip().str.casefold()
+        revenue_rows = frame.loc[report_types.isin({"opd", "discharge"})]
+        if revenue_rows.empty:
+            grouped.append({})
+            continue
+        names = (
+            revenue_rows[column].fillna("").astype(str).str.strip()
+            .replace("", "Unknown")
+        )
+        amounts = backend.service_final_amounts(revenue_rows)
+        grouped.append(amounts.groupby(names).sum().to_dict())
+
+    return [
+        {
+            dimension: name,
+            labels[0]: grouped[0].get(name, 0),
+            labels[-1]: grouped[1].get(name, 0),
+            "Change": backend.comparison_change(
+                grouped[1].get(name, 0), grouped[0].get(name, 0)
+            ),
+        }
+        for name in sorted(set(grouped[0]) | set(grouped[1]))
+    ]
+
+
 def _comparison_panel_rows(first, second, labels):
     panels = []
     for frame in (first, second):
@@ -1338,6 +1646,38 @@ def _comparison_panel_rows(first, second, labels):
     return result
 
 
+def _comparison_month_ranges(filters, side):
+    selected = filters.get(f"months{side}")
+    financial_year = filters.get(f"year{side}")
+    if selected is None:
+        selected = filters.get("months")
+    if financial_year is not None:
+        year = int(financial_year)
+    else:
+        year = int(filters["year"])
+        if side == "2":
+            year -= 1
+    if isinstance(selected, str):
+        month_names = [name.strip() for name in selected.split(",") if name.strip()]
+    elif isinstance(selected, list):
+        month_names = [str(name).strip() for name in selected if str(name).strip()]
+    else:
+        month_names = [
+            filters.get(f"month{side}") or filters.get("month1")
+        ]
+    ranges = []
+    for month_name in month_names:
+        if not month_name:
+            continue
+        month_number = pd.to_datetime(month_name, format="%B").month
+        calendar_year = year + (
+            1 if financial_year is not None and month_number < 4 else 0
+        )
+        start = pd.Timestamp(calendar_year, month_number, 1)
+        ranges.append((start, start + pd.offsets.MonthEnd(0)))
+    return sorted(ranges, key=lambda date_range: date_range[0])
+
+
 def _comparison_target_range(filters, side):
     mode = filters.get("compareBy", "Year")
     if mode == "Year":
@@ -1345,14 +1685,15 @@ def _comparison_target_range(filters, side):
         month = filters.get("month")
         if month and month != "All Months":
             month_number = pd.to_datetime(month, format="%B").month
-            start = pd.Timestamp(year, month_number, 1)
+            calendar_year = year + (1 if month_number < 4 else 0)
+            start = pd.Timestamp(calendar_year, month_number, 1)
             return start, start + pd.offsets.MonthEnd(0)
-        return pd.Timestamp(year, 1, 1), pd.Timestamp(year, 12, 31)
+        return pd.Timestamp(year, 4, 1), pd.Timestamp(year + 1, 3, 31)
     if mode == "Month":
-        year = int(filters["year"])
-        month_number = pd.to_datetime(filters[f"month{side}"], format="%B").month
-        start = pd.Timestamp(year, month_number, 1)
-        return start, start + pd.offsets.MonthEnd(0)
+        ranges = _comparison_month_ranges(filters, side)
+        if not ranges:
+            raise ValueError("Choose at least one month.")
+        return ranges[0][0], ranges[-1][1]
     if mode == "Last Months":
         month_count = int(filters["monthsCount"])
         month_number = pd.to_datetime(filters["endMonth"], format="%B").month
@@ -1432,22 +1773,28 @@ def _comparison_revenue_trend(first, second, mode, filters):
         ]
 
     def values(frame, side):
-        if "Type" not in frame or "DOD" not in frame:
+        if "Type" not in frame:
             return {}
-        rows = frame.loc[
-            frame["Type"].fillna("").astype(str).str.strip().str.casefold().eq("discharge")
-            & frame["DOD"].notna()
-        ]
+        report_type = frame["Type"].fillna("").astype(str).str.strip().str.casefold()
+        rows = frame.loc[report_type.isin({"discharge", "opd"})]
         if rows.empty:
             return {}
-        dates = pd.to_datetime(rows["DOD"], errors="coerce")
-        amounts = pd.to_numeric(
-            rows.get("Service Final Amount", pd.Series(0, index=rows.index)),
-            errors="coerce",
-        ).fillna(0)
+        dates = pd.to_datetime(backend.comparison_event_dates(rows), errors="coerce")
+        valid = dates.notna()
+        rows = rows.loc[valid]
+        dates = dates.loc[valid]
+        if rows.empty:
+            return {}
+        amounts = backend.service_final_amounts(rows)
         if mode == "Year":
-            keys = dates.dt.strftime("%b")
-            order = [pd.Timestamp(2000, month, 1).strftime("%b") for month in range(1, 13)]
+            keys = ((dates.dt.month - 4) % 12) + 1
+            order = list(range(1, 13))
+            fiscal_labels = {
+                number: pd.Timestamp(
+                    2000, (number + 2) % 12 + 1, 1
+                ).strftime("%b")
+                for number in order
+            }
         elif mode == "Month":
             keys = dates.dt.day.map(
                 lambda day: backend.PERIOD_OPTIONS[min((int(day) - 1) // 10, 2)]
@@ -1477,20 +1824,25 @@ def _comparison_revenue_trend(first, second, mode, filters):
             selected_date = filters.get(f"date{side}", "")
             return {str(selected_date): float(amounts.sum())}
         grouped = amounts.groupby(keys).sum().to_dict()
+        if mode == "Year":
+            return {
+                fiscal_labels[number]: float(grouped.get(number, 0))
+                for number in order
+            }
         return {key: float(grouped.get(key, 0)) for key in order}
 
     left, right = values(first, "1"), values(second, "2")
     labels = list(dict.fromkeys([*left.keys(), *right.keys()]))
     return {
         "title": {
-            "Year": "IPD revenue trend by month",
-            "Month": "IPD revenue trend by billing period",
-            "Last Months": "IPD revenue trend by month",
-            "Week": "IPD revenue by week",
-            "Period": "IPD revenue by billing period",
-            "Date": "IPD revenue on selected dates",
-            "From-To": "IPD revenue trend by month",
-        }.get(mode, "IPD revenue trend"),
+            "Year": "Total revenue trend by month",
+            "Month": "Total revenue trend by billing period",
+            "Last Months": "Total revenue trend by month",
+            "Week": "Total revenue by week",
+            "Period": "Total revenue by billing period",
+            "Date": "Total revenue on selected dates",
+            "From-To": "Total revenue trend by month",
+        }.get(mode, "Total revenue trend"),
         "rows": [
             {"label": label, "first": left.get(label, 0), "second": right.get(label, 0)}
             for label in labels
@@ -1518,7 +1870,9 @@ def _comparison_count_trend(first, second, mode, filters, kind, title_name):
         if kind == "opd":
             return backend.opd_consultation_records(frame)
         report_type = frame["Type"].fillna("").astype(str).str.strip().str.casefold()
-        return frame.loc[report_type.eq("discharge" if kind == "revenue" else kind)]
+        if kind == "revenue":
+            return frame.loc[report_type.isin({"discharge", "opd"})]
+        return frame.loc[report_type.eq(kind)]
 
     def counts(frame, start):
         rows = select(frame)
@@ -1532,9 +1886,11 @@ def _comparison_count_trend(first, second, mode, filters, kind, title_name):
         if dates.empty:
             return {}
         if monthly:
-            keys = dates.dt.month
+            keys = ((dates.dt.month - 4) % 12) + 1
         elif long_range:
             keys = (dates.dt.year - start.year) * 12 + dates.dt.month - start.month + 1
+        elif mode == "Month":
+            keys = dates.dt.day
         else:
             keys = (dates.dt.normalize() - start.normalize()).dt.days + 1
         if kind == "revenue":
@@ -1550,7 +1906,10 @@ def _comparison_count_trend(first, second, mode, filters, kind, title_name):
     if monthly:
         order = list(range(1, 13))
         labels = {
-            number: pd.Timestamp(2000, number, 1).strftime("%b") for number in order
+            number: pd.Timestamp(
+                2000, (number + 2) % 12 + 1, 1
+            ).strftime("%b")
+            for number in order
         }
         granularity = "month"
     else:
@@ -1561,7 +1920,11 @@ def _comparison_count_trend(first, second, mode, filters, kind, title_name):
             )
             granularity = "month"
         else:
-            size = max((end - start).days + 1 for start, end in ranges)
+            size = (
+                max(end.day for _, end in ranges)
+                if mode == "Month"
+                else max((end - start).days + 1 for start, end in ranges)
+            )
             granularity = "day"
         order = list(range(1, size + 1))
         if mode == "Last Months":
@@ -1569,6 +1932,23 @@ def _comparison_count_trend(first, second, mode, filters, kind, title_name):
                 number: (
                     ranges[1][0] + pd.DateOffset(months=number - 1)
                 ).strftime("%b %Y")
+                for number in order
+            }
+        elif mode == "From-To" and long_range:
+            range_month_counts = [
+                (end.year - start.year) * 12 + end.month - start.month + 1
+                for start, end in ranges
+            ]
+            labels = {
+                number: " vs ".join(
+                    (
+                        start + pd.DateOffset(months=number - 1)
+                    ).strftime("%b %Y")
+                    if number <= month_count else "—"
+                    for (start, _), month_count in zip(
+                        ranges, range_month_counts
+                    )
+                )
                 for number in order
             }
         else:
@@ -1599,7 +1979,7 @@ def _opd_service_mask(rows):
     return values.ne("") & values.str.casefold().ne("consultation")
 
 
-def _comparison_chart_rows(first_rows, second_rows):
+def _comparison_chart_rows(first_rows, second_rows, limit=10):
     def values(rows):
         return {
             row.get("label"): row.get("value", 0)
@@ -1616,11 +1996,24 @@ def _comparison_chart_rows(first_rows, second_rows):
         }
         for label in sorted(set(first_values) | set(second_values))
     ]
-    return sorted(
+    rows = sorted(
         rows,
         key=lambda row: max(row["first"], row["second"]),
         reverse=True,
-    )[:10]
+    )
+    return rows if limit is None else rows[:limit]
+
+
+def _full_opd_service_chart_rows(frame):
+    services = backend.opd_service_records(frame)
+    if services.empty:
+        return []
+    grouped = (
+        services.groupby("Service Name", as_index=False)
+        .size()
+        .rename(columns={"Service Name": "label", "size": "value"})
+    )
+    return _records(grouped)
 
 
 def _comparison_mover_rows(rows, dimension, labels, value_columns=None):
@@ -1661,6 +2054,269 @@ def _comparison_chart_totals(first_charts, second_charts):
     return totals
 
 
+def _hospital_comparison_result(scoped, filters, version):
+    mode = filters.get("compareBy", "Year")
+    period_filters = dict(filters)
+    if mode == "Year":
+        period_filters["year2"] = period_filters.get("year1")
+    elif mode == "Month":
+        period_filters["month2"] = period_filters.get("month1")
+    elif mode == "From-To":
+        period_filters["start2"] = period_filters.get("start1")
+        period_filters["end2"] = period_filters.get("end1")
+
+    available_hospitals = sorted(
+        str(name).strip()
+        for name in scoped["hospital_name"].dropna().unique()
+        if str(name).strip()
+        and str(name).strip() not in ("All Hospitals", "Default Hospital")
+    ) if "hospital_name" in scoped else []
+    results = []
+    for hospital in available_hospitals:
+        serialized = json.dumps(period_filters, sort_keys=True, separators=(",", ":"))
+        result = _get_comparison_cached(hospital, serialized, version)
+        if result.get("hasData"):
+            results.append((hospital, result))
+
+    if not results:
+        return {
+            "hasData": False,
+            "message": "No records found for the selected comparison period.",
+        }
+
+    labels = [hospital for hospital, _ in results]
+    base_result = results[0][1]
+    metrics = []
+    for index, metric in enumerate(base_result.get("metrics", [])):
+        values = []
+        for _, result in results:
+            source = result.get("metrics", [])
+            values.append(source[index]["first"] if index < len(source) else 0)
+        merged_metric = {
+            "label": metric["label"],
+            "kind": metric["kind"],
+            "values": values,
+        }
+        if len(values) >= 2:
+            if values[0]:
+                merged_metric["changeValue"] = (
+                    (values[-1] - values[0]) / values[0] * 100
+                )
+                merged_metric["change"] = (
+                    f"{merged_metric['changeValue']:+.1f}%"
+                )
+            else:
+                merged_metric["change"] = "N/A"
+        metrics.append(merged_metric)
+
+    def merge_named(collection, dimension, value_keys=None):
+        merged = {}
+        for hospital_index, (hospital, result) in enumerate(results):
+            for row in result.get(collection, []):
+                name = row.get(dimension)
+                if not name:
+                    continue
+                result_label = (result.get("labels") or [""])[0]
+                value = row.get(result_label)
+                if value is None:
+                    value = row.get("first", row.get("second", 0))
+                merged.setdefault(name, [0] * len(labels))[hospital_index] = value
+        rows = []
+        for name, values in merged.items():
+            row = {
+                dimension: name,
+                **{
+                    label: values[index]
+                    for index, label in enumerate(labels)
+                },
+                **{
+                    key: values[index]
+                    for index, key in enumerate(("first", "second", "third"))
+                    if index < len(labels)
+                },
+            }
+            if len(values) >= 2:
+                row["Change"] = backend.comparison_change(values[-1], values[0])
+            rows.append(row)
+        return rows
+
+    def merge_chart(collection, chart_name):
+        merged = {}
+        for hospital_index, (_, result) in enumerate(results):
+            for row in result.get(collection, {}).get(chart_name, []):
+                label = row.get("label")
+                if label:
+                    value = row.get("first")
+                    if value is None:
+                        value = row.get("second", 0)
+                    merged.setdefault(label, [0] * len(labels))[hospital_index] = value
+        return [
+            {"label": label, **{
+                hospital: values[index]
+                for index, hospital in enumerate(labels)
+            }, **{
+                key: values[index]
+                for index, key in enumerate(("first", "second", "third"))
+                if index < len(labels)
+            }, "Change": backend.comparison_change(
+                values[-1], values[0]
+            ) if len(values) >= 2 else 0}
+            for label, values in merged.items()
+        ]
+
+    chart_totals = {
+        key: [
+            result.get("chartTotals", {}).get(key, [0])[0]
+            if result.get("chartTotals", {}).get(key) else 0
+            for _, result in results
+        ]
+        for key in base_result.get("chartTotals", {})
+    }
+    chart_totals["opdServices"] = [
+        sum(
+            float(row.get(label, 0) or 0)
+            for row in merge_named("services", "Service")
+        )
+        for label in labels
+    ]
+    record_counts = [result.get("recordCounts", [0])[0] for _, result in results]
+    period_ranges = [base_result.get("periodRanges", [[None, None]])[0] for _ in results]
+    period_days = [
+        result.get("summary", {}).get("periodDays", [0])[0]
+        for _, result in results
+    ]
+
+    mover_data = {}
+    for metric_key in (
+        "ipdRevenue", "totalRevenue", "ipdDischarges",
+        "ipdAdmissions", "opdConsultations", "opdServices",
+    ):
+        mover_data[metric_key] = {}
+        for dimension in ("departments", "doctors", "panels"):
+            merged = {}
+            for hospital_index, (_, result) in enumerate(results):
+                rows = (
+                    result.get("moverData", {})
+                    .get(metric_key, {})
+                    .get(dimension, [])
+                )
+                for row in rows:
+                    name = row.get("name")
+                    if not name:
+                        continue
+                    source_values = row.get("values", [])
+                    value = source_values[0] if source_values else row.get("first", 0)
+                    merged.setdefault(name, [0] * len(labels))[hospital_index] = value
+            mover_data[metric_key][dimension] = [
+                {
+                    "name": name,
+                    "values": values,
+                    "first": values[0] if values else 0,
+                    "second": values[-1] if values else 0,
+                }
+                for name, values in merged.items()
+            ]
+
+    trend_merges = {}
+    for trend_name in ("admissions", "discharges", "opdConsultations", "revenue"):
+        merged_rows = {}
+        title = ""
+        totals = []
+        for hospital_index, (_, result) in enumerate(results):
+            trend = result.get("trends", {}).get(trend_name, {})
+            title = title or trend.get("title", "")
+            totals.append(trend.get("totals", [0])[0])
+            for row in trend.get("rows", []):
+                label = row["label"]
+                merged_rows.setdefault(label, [0] * len(labels))[hospital_index] = row.get("first", 0)
+        trend_merges[trend_name] = {
+            "title": title,
+            "granularity": "day",
+            "rows": [
+                {"label": label, **{
+                    hospital: values[index]
+                    for index, hospital in enumerate(labels)
+                }, **{
+                    key: values[index]
+                    for index, key in enumerate(("first", "second", "third"))
+                    if index < len(labels)
+                }}
+                for label, values in merged_rows.items()
+            ],
+            "totals": totals,
+        }
+
+    return _json_value({
+        "hasData": True,
+        "hospital": "All Hospitals",
+        "labels": labels,
+        "recordCounts": record_counts,
+        "metrics": metrics,
+        "periodRanges": period_ranges,
+        "summary": _comparison_summary_data(metrics, mover_data, period_days),
+        "monthlyTarget": sum(
+            result.get("monthlyTarget", 0) for _, result in results
+        ),
+        "trends": trend_merges,
+        "chartTotals": chart_totals,
+        "revenueTrend": {
+            "title": "Total revenue comparison",
+            "rows": [{
+                "label": "Total revenue",
+                **{
+                    hospital: next(
+                        (metric["values"][index] for metric in metrics if metric["label"] == "Revenue"),
+                        0,
+                    )
+                    for index, hospital in enumerate(labels)
+                },
+                **{
+                    key: next(
+                        (metric["values"][index] for metric in metrics if metric["label"] == "Revenue"),
+                        0,
+                    )
+                    for index, key in enumerate(("first", "second", "third"))
+                    if index < len(labels)
+                },
+            }],
+            "totals": [
+                metric["values"][index]
+                for index, _ in enumerate(labels)
+                for metric in metrics if metric["label"] == "Revenue"
+            ],
+        },
+        "charts": {
+            key: merge_chart("charts", key)
+            for key in base_result.get("charts", {})
+        } | {
+            "opdServices": [
+                {
+                    "label": row["Service"],
+                    **{
+                        label: row[label]
+                        for label in labels
+                        if label in row
+                    },
+                    "first": row.get("first", 0),
+                    "second": row.get("second", 0),
+                }
+                for row in merge_named("services", "Service")
+            ],
+        },
+        "fullCharts": {
+            key: merge_chart("fullCharts", key)
+            for key in base_result.get("fullCharts", {})
+        },
+        "departments": merge_named("departments", "Department"),
+        "doctors": merge_named("doctors", "Doctor"),
+        "services": merge_named("services", "Service"),
+        "panels": [],
+        "moverData": mover_data,
+        "managementInsights": base_result.get("managementInsights", {}),
+        "insights": [],
+    })
+
+
 def get_comparison(query):
     datasets = _dataset_metadata()
     filters = query.get("filters") or {}
@@ -1670,6 +2326,13 @@ def get_comparison(query):
     if filters.get("compareBy") == "Period" and filters.get("period"):
         return _comparison_period_breakdown(
             query.get("hospital", "All Hospitals"), filters, version
+        )
+    if filters.get("compareBy") == "Month" and "years" in filters:
+        selected_hospital = query.get("hospital", "All Hospitals")
+        if selected_hospital == "All Hospitals":
+            raise ValueError("Select an individual hospital for multi-year month comparisons.")
+        return _comparison_period_breakdown(
+            selected_hospital, filters, version
         )
     serialized_filters = json.dumps(
         filters, sort_keys=True, separators=(",", ":")
@@ -1682,26 +2345,107 @@ def get_comparison(query):
 
 
 def _comparison_period_breakdown(selected_hospital, filters, version):
-    if filters["period"] != "All Periods" and filters["period"] not in backend.PERIOD_OPTIONS:
-        raise ValueError("Select a valid billing period.")
-    selected = (
-        backend.PERIOD_OPTIONS
-        if filters["period"] == "All Periods"
-        else [filters["period"]]
+    month_year_comparison = (
+        filters.get("compareBy") == "Month" and "years" in filters
     )
-    results = []
-    for period in selected:
-        period_filters = {
-            **filters,
-            "period1": period,
-            "period2": period,
+    if month_year_comparison:
+        years = filters["years"]
+        selected_years = (
+            [year.strip() for year in years.split(",") if year.strip()]
+            if isinstance(years, str)
+            else [str(year).strip() for year in years if str(year).strip()]
+            if isinstance(years, list)
+            else []
+        )
+        if not selected_years:
+            raise ValueError("Select at least one financial year to compare.")
+        if len(set(selected_years)) != len(selected_years):
+            raise ValueError("Select each financial year only once.")
+        months = filters.get("months")
+        selected_months = (
+            [month.strip() for month in months.split(",") if month.strip()]
+            if isinstance(months, str)
+            else [str(month).strip() for month in months if str(month).strip()]
+            if isinstance(months, list)
+            else []
+        )
+        valid_months = {
+            pd.Timestamp(2000, month, 1).strftime("%B")
+            for month in range(1, 13)
         }
+        if not selected_months or any(
+            month not in valid_months for month in selected_months
+        ):
+            raise ValueError("Select one or more valid months.")
+        if len(selected_years) == 1:
+            if len(selected_months) < 2:
+                raise ValueError(
+                    "Select at least two months to compare within one financial year."
+                )
+            year = selected_years[0]
+            year_label = f"{year}-{(int(year) + 1) % 100:02d}"
+            fiscal_month_order = {
+                pd.Timestamp(2000, (index + 4 - 1) % 12 + 1, 1).strftime("%B"): index
+                for index in range(12)
+            }
+            periods = [
+                (
+                    f"{month} · {year_label}",
+                    {
+                        "compareBy": "Month",
+                        "year1": year,
+                        "months1": [month],
+                        "year2": year,
+                        "months2": [month],
+                    },
+                )
+                for month in sorted(
+                    selected_months, key=fiscal_month_order.__getitem__
+                )
+            ]
+        else:
+            periods = [
+                (
+                    f"{year}-{(int(year) + 1) % 100:02d}",
+                    {
+                        "compareBy": "Month",
+                        "year1": year,
+                        "months1": selected_months,
+                        "year2": year,
+                        "months2": selected_months,
+                    },
+                )
+                for year in selected_years
+            ]
+    else:
+        if filters["period"] != "All Periods" and filters["period"] not in backend.PERIOD_OPTIONS:
+            raise ValueError("Select a valid billing period.")
+        selected = (
+            backend.PERIOD_OPTIONS
+            if filters["period"] == "All Periods"
+            else [filters["period"]]
+        )
+        periods = [
+            (
+                period,
+                {
+                    **filters,
+                    "period1": period,
+                    "period2": period,
+                },
+            )
+            for period in selected
+        ]
+    results = []
+    period_filters_by_label = {}
+    for period, period_filters in periods:
         result = _get_comparison_cached(
             selected_hospital,
             json.dumps(period_filters, sort_keys=True, separators=(",", ":")),
             version,
         )
         results.append((period, result if result.get("hasData") else None))
+        period_filters_by_label[period] = period_filters
     available_results = [
         result for _, result in results if result is not None
     ]
@@ -1712,15 +2456,20 @@ def _comparison_period_breakdown(selected_hospital, filters, version):
         }
 
     labels = [period for period, _ in results]
-    series_keys = ("first", "second", "third")
+    series_keys = tuple(
+        ("first", "second", "third")[index]
+        if index < 3 else f"period{index + 1}"
+        for index in range(len(labels))
+    )
     base_result = available_results[0]
 
-    def merge_chart(chart_name):
+    def merge_chart(chart_name, collection="charts", limit=10):
         merged = {}
         for index, (_, result) in enumerate(results):
             if result is None:
                 continue
-            for row in result["charts"].get(chart_name, []):
+            chart_rows = result.get(collection, {}).get(chart_name, [])
+            for row in chart_rows:
                 merged.setdefault(row["label"], {})[
                     series_keys[index]
                 ] = row.get("first", 0)
@@ -1731,14 +2480,15 @@ def _comparison_period_breakdown(selected_hospital, filters, version):
             }
             for label, values in merged.items()
         ]
-        return sorted(
+        rows = sorted(
             rows,
             key=lambda row: max(
-                (row.get(key, 0) for key in ("first", "second", "third")),
+                (row.get(key, 0) for key in series_keys),
                 default=0,
             ),
             reverse=True,
-        )[:10]
+        )
+        return rows if limit is None else rows[:limit]
 
     def merge_named_rows(rows_key, dimension, value_for_row):
         merged = {}
@@ -1789,7 +2539,7 @@ def _comparison_period_breakdown(selected_hospital, filters, version):
     trend_totals = [
         next(
             (metric["first"] for metric in result["metrics"]
-             if metric["label"] == "IPD revenue"),
+             if metric["label"] == "Revenue"),
             0,
         ) if result is not None else 0
         for _, result in results
@@ -1906,8 +2656,13 @@ def _comparison_period_breakdown(selected_hospital, filters, version):
         if result is not None and result.get("periodRanges"):
             period_ranges.append(result["periodRanges"][0])
             continue
-        period_filters = {**filters, "period1": period, "period2": period}
-        start, end = _comparison_target_range(period_filters, "1")
+        period_filters = period_filters_by_label[period]
+        if month_year_comparison:
+            ranges = _comparison_month_ranges(period_filters, "1")
+            start = min(month_start for month_start, _ in ranges)
+            end = max(month_end for _, month_end in ranges)
+        else:
+            start, end = _comparison_target_range(period_filters, "1")
         period_ranges.append([start.strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d")])
 
     period_days = []
@@ -1915,9 +2670,12 @@ def _comparison_period_breakdown(selected_hospital, filters, version):
         if result is not None and result.get("summary"):
             period_days.append(result["summary"]["periodDays"][0])
             continue
-        period_filters = {**filters, "period1": period, "period2": period}
-        start, end = _comparison_target_range(period_filters, "1")
-        period_days.append((end - start).days + 1)
+        period_filters = period_filters_by_label[period]
+        if month_year_comparison:
+            period_days.append(_comparison_period_days(period_filters)[0])
+        else:
+            start, end = _comparison_target_range(period_filters, "1")
+            period_days.append((end - start).days + 1)
     return _json_value({
         "hasData": True,
         "hospital": selected_hospital,
@@ -1936,9 +2694,9 @@ def _comparison_period_breakdown(selected_hospital, filters, version):
         "summary": _comparison_summary_data(metrics, mover_data, period_days),
         "chartTotals": chart_totals,
         "revenueTrend": {
-            "title": "IPD revenue by billing period",
+            "title": "Total revenue by billing period",
             "rows": [{
-                "label": "IPD revenue",
+                "label": "Total revenue",
                 **{
                     key: trend_totals[index]
                     for index, key in enumerate(series_keys[:len(labels)])
@@ -1949,6 +2707,10 @@ def _comparison_period_breakdown(selected_hospital, filters, version):
         "charts": {
             key: merge_chart(key)
             for key in base_result["charts"]
+        },
+        "fullCharts": {
+            key: merge_chart(key, "fullCharts", limit=None)
+            for key in base_result.get("fullCharts", {})
         },
         "departments": merge_named_rows(
             "departments", "Department",
@@ -1982,9 +2744,26 @@ def _get_comparison_cached(selected_hospital, serialized_filters, version):
     scoped = _hospital_scope(frame, selected_hospital)
     filters = json.loads(serialized_filters)
     mode = filters.get("compareBy", "Year")
+    if selected_hospital == "All Hospitals":
+        all_hospital_required_fields = {
+            "Year": ("year1",),
+            "Month": ("year", "months"),
+            "From-To": ("start1", "end1"),
+        }
+        if mode not in all_hospital_required_fields:
+            raise ValueError("Choose a supported comparison type.")
+        missing_fields = [
+            field for field in all_hospital_required_fields[mode]
+            if filters.get(field) in (None, "")
+        ]
+        if mode == "Month" and "months" in missing_fields:
+            if filters.get("month1") not in (None, ""):
+                missing_fields = [field for field in missing_fields if field != "months"]
+        if missing_fields:
+            raise ValueError("Choose a comparison value for All Hospitals.")
+        return _hospital_comparison_result(scoped, filters, version)
     required_fields = {
         "Year": ("year1", "year2"),
-        "Month": ("year", "month1", "month2"),
         "Last Months": ("endYear", "endMonth", "monthsCount"),
         "Week": ("year", "month", "week1", "week2"),
         "Period": ("year", "month", "period1", "period2"),
@@ -1992,13 +2771,58 @@ def _get_comparison_cached(selected_hospital, serialized_filters, version):
         "From-To": ("start1", "end1", "start2", "end2"),
     }
     if mode not in required_fields:
-        raise ValueError("Choose a supported comparison type.")
-    missing_fields = [
-        field for field in required_fields[mode]
-        if filters.get(field) in (None, "")
-    ]
-    if missing_fields:
-        raise ValueError("Choose both comparison periods before comparing.")
+        if mode != "Month":
+            raise ValueError("Choose a supported comparison type.")
+    if mode == "Month":
+        new_fields = ("year1", "months1", "year2", "months2")
+        legacy_shared_fields = ("year", "months")
+        legacy_month_fields = ("year", "month1", "month2")
+        if all(filters.get(field) not in (None, "") for field in new_fields):
+            month_fields = ("months1", "months2")
+        elif all(
+            filters.get(field) not in (None, "")
+            for field in legacy_shared_fields
+        ):
+            month_fields = ("months",)
+        elif all(
+            filters.get(field) not in (None, "")
+            for field in legacy_month_fields
+        ):
+            month_fields = ("month1", "month2")
+        else:
+            raise ValueError("Choose a year and at least one month for each period.")
+        valid_months = {
+            pd.Timestamp(2000, month, 1).strftime("%B")
+            for month in range(1, 13)
+        }
+        for field in month_fields:
+            value = filters[field]
+            selected_months = (
+                [name.strip() for name in value.split(",") if name.strip()]
+                if isinstance(value, str)
+                else value if isinstance(value, list) else [value]
+            )
+            if not selected_months or any(
+                month not in valid_months for month in selected_months
+            ):
+                raise ValueError("Choose valid months for both comparison periods.")
+    else:
+        missing_fields = [
+            field for field in required_fields[mode]
+            if filters.get(field) in (None, "")
+        ]
+        if missing_fields:
+            raise ValueError("Choose both comparison periods before comparing.")
+    if mode == "From-To":
+        try:
+            start1 = pd.Timestamp(filters["start1"])
+            end1 = pd.Timestamp(filters["end1"])
+            start2 = pd.Timestamp(filters["start2"])
+            end2 = pd.Timestamp(filters["end2"])
+        except (TypeError, ValueError) as error:
+            raise ValueError("Choose valid From-To dates.") from error
+        if start1 > end1 or start2 > end2:
+            raise ValueError("The start date must be before or equal to the end date.")
     if mode == "Period":
         invalid_periods = {
             filters[field] for field in ("period1", "period2")
@@ -2036,14 +2860,61 @@ def _get_comparison_cached(selected_hospital, serialized_filters, version):
             "message": "No records found for the " + " and ".join(empty_periods) + " comparison period.",
         }
     if mode == "Year":
+        def financial_year_label(year):
+            return f"{year}-{(year + 1) % 100:02d}"
+
+        def year_period_label(year):
+            if filters.get("month") in (None, "", "All Months"):
+                return financial_year_label(year)
+            month_number = pd.to_datetime(filters["month"], format="%B").month
+            calendar_year = year + (1 if month_number < 4 else 0)
+            return f"{filters['month']} {calendar_year}"
+
         labels = [
-            str(filters["year1"]) if filters.get("month") in (None, "", "All Months")
-            else f"{filters['month']} {filters['year1']}",
-            str(filters["year2"]) if filters.get("month") in (None, "", "All Months")
-            else f"{filters['month']} {filters['year2']}",
+            year_period_label(int(filters["year1"])),
+            year_period_label(int(filters["year2"])),
         ]
     elif mode == "Month":
-        labels = [filters["month1"], filters["month2"]]
+        if filters.get("year1") is not None and filters.get("months1") is not None:
+            def month_period_label(side):
+                selected = filters[f"months{side}"]
+                if isinstance(selected, str):
+                    selected_names = [
+                        name.strip() for name in selected.split(",") if name.strip()
+                    ]
+                elif isinstance(selected, list):
+                    selected_names = [
+                        str(name).strip() for name in selected if str(name).strip()
+                    ]
+                else:
+                    selected_names = []
+                year = int(filters[f"year{side}"])
+                year_label = f"{year}-{(year + 1) % 100:02d}"
+                month_label = (
+                    "All months"
+                    if len(selected_names) == 12
+                    else ", ".join(selected_names)
+                )
+                return f"{month_label} · {year_label}"
+
+            labels = [month_period_label("1"), month_period_label("2")]
+        else:
+            selected = filters.get("months")
+            if isinstance(selected, str):
+                selected_names = [
+                    name.strip() for name in selected.split(",") if name.strip()
+                ]
+            elif isinstance(selected, list):
+                selected_names = [
+                    str(name).strip() for name in selected if str(name).strip()
+                ]
+            else:
+                selected_names = []
+            if selected_names:
+                month_label = ", ".join(selected_names)
+                labels = [month_label, f"{month_label} (Previous year)"]
+            else:
+                labels = [filters["month1"], filters["month2"]]
     elif mode == "Last Months":
         labels = [
             _comparison_month_range_label(*_comparison_target_range(filters, side))
@@ -2055,6 +2926,11 @@ def _get_comparison_cached(selected_hospital, serialized_filters, version):
         labels = [filters["period1"], filters["period2"]]
     elif mode == "Date":
         labels = [filters["date1"], filters["date2"]]
+    elif mode == "From-To":
+        labels = [
+            _comparison_month_range_label(*_comparison_target_range(filters, side))
+            for side in ("1", "2")
+        ]
     else:
         labels = ["First period", "Second period"]
     if labels[0] == labels[1]:
@@ -2067,14 +2943,26 @@ def _get_comparison_cached(selected_hospital, serialized_filters, version):
     else:
         beds = backend.TOTAL_BEDS
     monthly_target = backend.monthly_revenue_target(selected_hospital)
-    left_target = _target_for_ranges(
-        monthly_target, [_comparison_target_range(filters, "1")]
+    left_ranges = (
+        _comparison_month_ranges(filters, "1")
+        if filters.get("compareBy") == "Month"
+        else [_comparison_target_range(filters, "1")]
     )
-    right_target = _target_for_ranges(
-        monthly_target, [_comparison_target_range(filters, "2")]
+    right_ranges = (
+        _comparison_month_ranges(filters, "2")
+        if filters.get("compareBy") == "Month"
+        else [_comparison_target_range(filters, "2")]
     )
-    left_kpis = backend.calculate_kpis(first, beds, left_target)
-    right_kpis = backend.calculate_kpis(second, beds, right_target)
+    left_target = _target_for_ranges(monthly_target, left_ranges)
+    right_target = _target_for_ranges(monthly_target, right_ranges)
+    left_range = _comparison_target_range(filters, "1")
+    right_range = _comparison_target_range(filters, "2")
+    left_kpis = backend.calculate_kpis(
+        first, beds, left_target, left_range[0], left_range[1]
+    )
+    right_kpis = backend.calculate_kpis(
+        second, beds, right_target, right_range[0], right_range[1]
+    )
     left_charts = _dashboard_charts(
         first, left_kpis, filters.get("month"), monthly_target
     )
@@ -2147,8 +3035,21 @@ def _get_comparison_cached(selected_hospital, serialized_filters, version):
             ("panels", "Panel Name"),
         )
     }
+    total_revenue_mover_rows = {
+        dimension_key: _comparison_mover_rows(
+            _comparison_total_revenue_rows(first, second, labels, column),
+            column,
+            labels,
+        )
+        for dimension_key, column in (
+            ("departments", "Dept. Name"),
+            ("doctors", "Doctor Name"),
+            ("panels", "Panel Name"),
+        )
+    }
     mover_data = {
         "opdServices": opd_service_mover_rows,
+        "totalRevenue": total_revenue_mover_rows,
         "ipdRevenue": {
             "departments": _comparison_mover_rows(
                 _records(department_rows), "Department", labels
@@ -2217,7 +3118,7 @@ def _get_comparison_cached(selected_hospital, serialized_filters, version):
                 first, second, mode, filters, "opd", "OPD consultation"
             ),
             "revenue": _comparison_count_trend(
-                first, second, mode, filters, "revenue", "IPD revenue"
+                first, second, mode, filters, "revenue", "Total revenue"
             ),
         },
         "metrics": comparison_metrics,
@@ -2266,6 +3167,48 @@ def _get_comparison_cached(selected_hospital, serialized_filters, version):
             ),
             "services": _comparison_chart_rows(
                 left_charts["opdServices"], right_charts["opdServices"]
+            ),
+        },
+        "fullCharts": {
+            "dischargeDepartments": _comparison_chart_rows(
+                left_charts["dischargeDepartments"],
+                right_charts["dischargeDepartments"],
+                limit=None,
+            ),
+            "dischargeDoctors": _comparison_chart_rows(
+                left_charts["dischargeDoctors"],
+                right_charts["dischargeDoctors"],
+                limit=None,
+            ),
+            "admissionDepartments": _comparison_chart_rows(
+                left_charts["admissionDepartments"],
+                right_charts["admissionDepartments"],
+                limit=None,
+            ),
+            "admissionDoctors": _comparison_chart_rows(
+                left_charts["admissionDoctors"],
+                right_charts["admissionDoctors"],
+                limit=None,
+            ),
+            "ipdRevenueDepartments": _comparison_chart_rows(
+                left_charts["ipdRevenueDepartments"],
+                right_charts["ipdRevenueDepartments"],
+                limit=None,
+            ),
+            "ipdRevenueDoctors": _comparison_chart_rows(
+                left_charts["ipdRevenueDoctors"],
+                right_charts["ipdRevenueDoctors"],
+                limit=None,
+            ),
+            "opdDoctors": _comparison_chart_rows(
+                left_charts["opdDoctors"],
+                right_charts["opdDoctors"],
+                limit=None,
+            ),
+            "services": _comparison_chart_rows(
+                _full_opd_service_chart_rows(first),
+                _full_opd_service_chart_rows(second),
+                limit=None,
             ),
         },
         "dischargeDepartments": discharge_department_rows,
@@ -2360,7 +3303,7 @@ def export_comparison_csv(query):
             for key in ("first", "second", "third")[:len(labels)]
         ]
         rows.append(comparison_row(
-            "IPD revenue trend", item.get("label", ""), values
+            "Total revenue trend", item.get("label", ""), values
         ))
     for item in result.get("panels", []):
         rows.extend([
@@ -2424,6 +3367,8 @@ def _hospital_for_upload(filename, hospital_name=None):
         selected = str(hospital_name).strip()
         if not selected:
             raise ValueError("Choose a hospital for this upload.")
+        if selected == "Default Hospital":
+            raise ValueError("Choose a valid hospital; Default Hospital is not supported.")
         if len(selected) > 200:
             raise ValueError("Hospital names cannot exceed 200 characters.")
         return selected
@@ -2432,7 +3377,7 @@ def _hospital_for_upload(filename, hospital_name=None):
         return "NIMMS Hospital"
     if "surya" in filename_lower:
         return "Surya Hospital"
-    return "Default Hospital"
+    raise ValueError("Choose a valid hospital; unrecognized hospital names are not supported.")
 
 
 def upload_files(files, hospital_name=None):

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#102a43">
   <title>Pharmacy Analytics Dashboard</title>
-  <link rel="stylesheet" href="/pharmacy/styles.css?v=20261026-professional-layout">
+  <link rel="stylesheet" href="/pharmacy/styles.css?v=20261118-supplier-colors-v3">
 </head>
 <body data-module="pharmacy">
   <header class="topbar">
@@ -39,10 +39,9 @@
       <div class="filters">
         <label class="facility-filter">Hospital
           <select id="hospitalFilter">
-            <option value="all">All hospitals</option>
-            <option>Surya Hospital</option>
-            <option>NIMMS Hospital (Haldoni)</option>
-            <option>Vedansh Hospital (Dadri)</option>
+            <option value="Surya Hospital" selected>Surya Hospital</option>
+            <option value="NIMMS Hospital (Haldoni)">NIMMS Hospital (Haldoni)</option>
+            <option value="Vedansh Hospital (Dadri)">Vedansh Hospital (Dadri)</option>
           </select>
         </label>
         <label class="facility-filter">Pharmacy
@@ -53,10 +52,13 @@
             <option value="Pharmacy">Pharmacy</option>
           </select>
         </label>
+        <label>Year
+          <select id="yearFilter"></select>
+        </label>
         <label>Date range
           <select id="periodFilter">
-            <option value="year">Year to date</option>
-            <option value="custom" selected>Custom range</option>
+            <option value="financial" selected>Financial year</option>
+            <option value="custom">Custom range</option>
           </select>
         </label>
         <label id="startDateGroup" class="hidden">From
@@ -134,7 +136,6 @@
           </select>
         </label>
       </div>
-      <p class="supplier-chart-caption" id="supplierChartCaption"></p>
       <div class="supplier-chart" id="supplierChart" aria-live="polite">
         <p class="empty-cell">Loading supplier purchases…</p>
       </div>
@@ -160,41 +161,18 @@
     <section class="panel hospital-comparison-panel" id="hospitalComparisonPanel" data-module-view="hospitals" aria-labelledby="hospital-comparison-title">
       <div class="hospital-comparison-summary">
         <div class="hospital-comparison-heading">
-          <span class="eyebrow">HOSPITAL PERFORMANCE</span>
           <h2 class="hospital-comparison-title" id="hospital-comparison-title">Hospital comparison</h2>
         </div>
       </div>
       <div id="hospitalComparisonContent">
         <div class="hospital-facility-summary-section">
-          <p class="hospital-summary-context">Amounts for the selected period · Change is versus the same dates last year</p>
-          <div class="hospital-comparison-table-wrap">
-            <table class="hospital-comparison-table" aria-label="Financial comparison by hospital">
-              <thead>
-                <tr class="hospital-comparison-groups">
-                  <th rowspan="2" scope="col">Hospital</th>
-                  <th colspan="2" scope="colgroup">Revenue</th>
-                  <th scope="colgroup">Purchases</th>
-                  <th colspan="3" scope="colgroup">Outstanding</th>
-                </tr>
-                <tr>
-                  <th scope="col">Sales revenue</th>
-                  <th scope="col">Collection</th>
-                  <th scope="col">Purchase value</th>
-                  <th scope="col">Pending total</th>
-                  <th scope="col">Cash due</th>
-                  <th scope="col">Credit due</th>
-                </tr>
-              </thead>
-              <tbody id="hospitalFacilitySummaries" aria-live="polite">
-                <tr><td colspan="7" class="hospital-summary-empty">Loading hospital comparison…</td></tr>
-              </tbody>
-            </table>
+          <div id="hospitalFacilitySummaries" class="hospital-comparison-kpi-list" aria-live="polite">
+            <p class="hospital-summary-empty">Loading hospital comparison…</p>
           </div>
         </div>
         <div class="hospital-monthly-panel">
           <div class="section-heading">
             <div>
-              <p class="eyebrow">MONTH-BY-MONTH</p>
               <h2 id="hospital-monthly-title">Monthly performance</h2>
             </div>
             <label class="chart-metric">Compare by
@@ -209,7 +187,6 @@
             <p class="empty-cell">Loading monthly hospital comparison…</p>
           </div>
           <div class="hospital-monthly-legend" id="hospitalMonthlyLegend" aria-label="Hospital legend"></div>
-          <p class="hospital-monthly-note">“—” means report data is not available for that month.</p>
         </div>
         <div class="hospital-suppliers-panel">
           <div class="section-heading">

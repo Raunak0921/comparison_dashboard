@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 import pandas as pd
+from openpyxl import Workbook
 
 from comparison import backend
 from comparison.report_combiner import (
@@ -274,6 +275,46 @@ class TestReportCombiner(unittest.TestCase):
         self.assertEqual([item["rows_used"] for item in report], [1, 2])
         self.assertEqual(merged["Service Name"].tolist(), ["Consultation"] * 3)
 
+    def test_service_deduplication_slots_are_scoped_to_service_day(self):
+        headers = [
+            "UHID",
+            "Patient Name",
+            "Doctor Name",
+            "Dept. Name",
+            "Panel Name",
+            "Service Name",
+            "Service Type",
+            "Service Date",
+            "Service Gross Amt",
+            "Service Final Amt",
+        ]
+        older = csv_report(
+            headers,
+            [
+                ["U1", "Patient", "Dr A", "Medicine", "Cash", "Consultation", "Consultation", "2026-08-01 09:00:00", "100", "90"],
+                ["U1", "Patient", "Dr A", "Medicine", "Cash", "Consultation", "Consultation", "2026-08-02 09:00:00", "100", "90"],
+            ],
+        )
+        newer = csv_report(
+            headers,
+            [
+                ["U1", "Patient", "Dr A", "Medicine", "Cash", "Consultation", "Consultation", "2026-08-02 09:00:00", "100", "90"],
+                ["U1", "Patient", "Dr A", "Medicine", "Cash", "Consultation", "Consultation", "2026-08-01 09:00:00", "100", "90"],
+            ],
+        )
+
+        merged, report = combine_reports([
+            ("older-services.csv", older),
+            ("newer-services.csv", newer),
+        ])
+
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(
+            set(merged["DOA"]),
+            {"2026-08-01", "2026-08-02"},
+        )
+        self.assertEqual([item["rows_used"] for item in report], [0, 2])
+
     def test_service_lines_more_than_ninety_seconds_apart_are_not_collapsed(self):
         headers = [
             "UHID",
@@ -430,9 +471,46 @@ class TestReportCombiner(unittest.TestCase):
             header=False,
         )
 
-        frame = read_raw_file("admissions.xlsx", workbook.getvalue())
+        with patch(
+            "comparison.report_combiner.load_workbook",
+            side_effect=AssertionError("String identifiers need no style lookup."),
+        ):
+            frame = read_raw_file("admissions.xlsx", workbook.getvalue())
 
         self.assertEqual(frame.columns.tolist(), headers)
         self.assertEqual(frame.iloc[0]["File Id"], "A1")
+
+    def test_xlsx_preserves_zero_padded_numeric_visit_identifiers(self):
+        def workbook_bytes(headers, row):
+            workbook = Workbook()
+            sheet = workbook.active
+            sheet.append(headers)
+            sheet.append(row)
+            sheet["A2"].number_format = "000000"
+            sheet["B2"].number_format = "000000"
+            output = BytesIO()
+            workbook.save(output)
+            return output.getvalue()
+
+        admission = workbook_bytes(
+            ["File Id", "UHID", "Patient Name", "Doa", "Service Final Amt"],
+            [12, 123, "Patient", "2026-08-01", 100],
+        )
+        discharge = workbook_bytes(
+            ["File Id", "UHID", "Patient Name", "Dod", "Service Final Amt"],
+            [12, 123, "Patient", "2026-08-03", 100],
+        )
+
+        merged, report = combine_reports([
+            ("admission.xlsx", admission),
+            ("discharge.xlsx", discharge),
+        ])
+
+        self.assertEqual(
+            [item["detected_kind"] for item in report],
+            ["Admission", "Discharge"],
+        )
+        self.assertEqual(merged["UHID"].tolist(), ["000123", "000123"])
+        self.assertEqual(merged["DOD"].tolist(), ["2026-08-03", "2026-08-03"])
 if __name__ == "__main__":
     unittest.main()

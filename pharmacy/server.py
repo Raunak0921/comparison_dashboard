@@ -1,4 +1,5 @@
 import csv
+from functools import lru_cache
 import hashlib
 import io
 import json
@@ -24,6 +25,7 @@ DB_PATH = Path(
 HOST = "127.0.0.1"
 PORT = 8001
 MAX_UPLOAD_SIZE = 50 * 1024 * 1024
+MAX_MULTIPART_OVERHEAD = 1024 * 1024
 HOSPITALS = ("Surya Hospital", "NIMMS Hospital (Haldoni)", "Vedansh Hospital (Dadri)")
 HOSPITAL_PHARMACIES = {
     "Surya Hospital": ("IPD", "OPD"),
@@ -84,6 +86,26 @@ ALIASES = {
     "cash_due": ("cash due", "cash due amount"),
     "credit_due": ("credit due", "credit due amount"),
 }
+_DATE_FORMATS = tuple(
+    fmt
+    for date_fmt in (
+        "%Y-%m-%d", "%Y/%m/%d", "%Y.%m.%d",
+        "%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y",
+        "%m/%d/%Y", "%m-%d-%Y", "%m.%d.%Y",
+        "%d/%m/%y", "%d-%m-%y", "%d.%m.%y",
+        "%d-%b-%Y", "%d %b %Y", "%d %B %Y",
+        "%b %d, %Y", "%B %d, %Y", "%b %d %Y", "%B %d %Y",
+    )
+    for fmt in (
+        date_fmt,
+        date_fmt + " %H:%M",
+        date_fmt + " %H:%M:%S",
+        date_fmt + " %H:%M:%S.%f",
+        date_fmt + "T%H:%M",
+        date_fmt + "T%H:%M:%S",
+        date_fmt + "T%H:%M:%S.%f",
+    )
+)
 
 
 @contextmanager
@@ -180,56 +202,121 @@ def decode_cell(value):
 
 
 def read_rows(filename, content):
-    suffix = Path(filename).suffix.lower()
-    if suffix == ".csv":
-        try:
-            text = content.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            text = content.decode("cp1252")
-        sample = text[:8192]
-        try:
-            dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
-        except csv.Error:
-            dialect = csv.excel
-        raw_rows = list(csv.reader(io.StringIO(text), dialect))
-    elif suffix == ".xlsx":
-        try:
-            workbook = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
-        except Exception as error:
-            raise ValueError("Excel file nahi khul saki; file format check karein.") from error
-        sheet = workbook.active
-        raw_rows = list(sheet.iter_rows(values_only=True))
-        workbook.close()
-    elif suffix == ".xls":
-        raise ValueError("Purana .xls format supported nahi hai; file ko .xlsx ya .csv mein save karein.")
-    else:
-        raise ValueError("Sirf .xlsx aur .csv files supported hain.")
+    headers, rows = iter_report_rows(filename, content)
+    return headers, list(rows)
 
-    header_index = next(
-        (index for index, row in enumerate(raw_rows) if any(decode_cell(cell) for cell in row)),
-        None,
-    )
-    if header_index is None:
-        raise ValueError("File mein header ya data nahi mila.")
+
+def _read_csv_report(content):
+    try:
+        text = content.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = content.decode("cp1252")
+    sample = text[:8192]
+    try:
+        dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
+    except csv.Error:
+        dialect = csv.excel
+    reader = iter(csv.reader(io.StringIO(text), dialect))
+    for raw_header in reader:
+        if any(decode_cell(cell) for cell in raw_header):
+            return reader, raw_header
+    raise ValueError("File mein header ya data nahi mila.")
+
+
+def _report_headers(raw_header):
     headers = []
-    for index, cell in enumerate(raw_rows[header_index]):
+    for index, cell in enumerate(raw_header):
         header = decode_cell(cell) or "Column {}".format(index + 1)
         if header in headers:
             header = "{} ({})".format(header, index + 1)
         headers.append(header)
     if len(headers) < 2:
         raise ValueError("Report mein kam se kam do columns hone chahiye.")
-    rows = []
-    for raw in raw_rows[header_index + 1:]:
+    return headers
+
+
+def inspect_report_headers(filename, content):
+    suffix = Path(filename).suffix.lower()
+    if suffix == ".xlsx":
+        try:
+            workbook = load_workbook(
+                io.BytesIO(content), read_only=True, data_only=True
+            )
+        except Exception as error:
+            raise ValueError(
+                "Excel file nahi khul saki; file format check karein."
+            ) from error
+        try:
+            for raw_header in workbook.active.iter_rows(values_only=True):
+                if any(decode_cell(cell) for cell in raw_header):
+                    return _report_headers(raw_header)
+            raise ValueError("File mein header ya data nahi mila.")
+        finally:
+            workbook.close()
+    if suffix == ".csv":
+        _, raw_header = _read_csv_report(content)
+        return _report_headers(raw_header)
+    if suffix == ".xls":
+        raise ValueError(
+            "Purana .xls format supported nahi hai; file ko .xlsx ya .csv mein save karein."
+        )
+    raise ValueError("Sirf .xlsx aur .csv files supported hain.")
+
+
+def iter_report_rows(filename, content):
+    suffix = Path(filename).suffix.lower()
+    if suffix == ".csv":
+        reader, raw_header = _read_csv_report(content)
+        headers = _report_headers(raw_header)
+    elif suffix == ".xlsx":
+        try:
+            workbook = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+        except Exception as error:
+            raise ValueError("Excel file nahi khul saki; file format check karein.") from error
+        try:
+            worksheet_rows = iter(workbook.active.iter_rows(values_only=True))
+            for raw_header in worksheet_rows:
+                if any(decode_cell(cell) for cell in raw_header):
+                    break
+            else:
+                raise ValueError("File mein header ya data nahi mila.")
+            headers = _report_headers(raw_header)
+        except Exception:
+            workbook.close()
+            raise
+
+        def xlsx_rows():
+            try:
+                yield from _rows_as_records(worksheet_rows, headers)
+            finally:
+                workbook.close()
+
+        return headers, xlsx_rows()
+    elif suffix == ".xls":
+        raise ValueError("Purana .xls format supported nahi hai; file ko .xlsx ya .csv mein save karein.")
+    else:
+        raise ValueError("Sirf .xlsx aur .csv files supported hain.")
+
+    return headers, _rows_as_records(reader, headers)
+
+
+def _rows_as_records(raw_rows, headers):
+    for raw in raw_rows:
         cells = list(raw) + [None] * max(0, len(headers) - len(raw))
         if not any(decode_cell(cell) for cell in cells):
             continue
-        rows.append({header: decode_cell(cells[index]) for index, header in enumerate(headers)})
-    return headers, rows
+        yield {
+            header: decode_cell(cells[index])
+            for index, header in enumerate(headers)
+        }
 
 
 def parse_date(value):
-    text = decode_cell(value)
+    return _parse_date_text(decode_cell(value))
+
+
+@lru_cache(maxsize=8192)
+def _parse_date_text(text):
     if not text:
         raise ValueError("date missing")
     try:
@@ -242,28 +329,7 @@ def parse_date(value):
             return (datetime(1899, 12, 30) + timedelta(days=serial)).date().isoformat()
         except (OverflowError, ValueError):
             pass
-    date_formats = (
-        "%Y-%m-%d", "%Y/%m/%d", "%Y.%m.%d",
-        "%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y",
-        "%m/%d/%Y", "%m-%d-%Y", "%m.%d.%Y",
-        "%d/%m/%y", "%d-%m-%y", "%d.%m.%y",
-        "%d-%b-%Y", "%d %b %Y", "%d %B %Y",
-        "%b %d, %Y", "%B %d, %Y", "%b %d %Y", "%B %d %Y",
-    )
-    formats = tuple(
-        fmt
-        for date_fmt in date_formats
-        for fmt in (
-            date_fmt,
-            date_fmt + " %H:%M",
-            date_fmt + " %H:%M:%S",
-            date_fmt + " %H:%M:%S.%f",
-            date_fmt + "T%H:%M",
-            date_fmt + "T%H:%M:%S",
-            date_fmt + "T%H:%M:%S.%f",
-        )
-    )
-    for fmt in formats:
+    for fmt in _DATE_FORMATS:
         try:
             return datetime.strptime(text.strip(), fmt).date().isoformat()
         except ValueError:
@@ -309,7 +375,7 @@ def parse_multipart(handler):
         length = int(handler.headers.get("Content-Length", "0"))
     except ValueError as error:
         raise ValueError("Invalid content length.") from error
-    if length <= 0 or length > MAX_UPLOAD_SIZE:
+    if length <= 0 or length > MAX_UPLOAD_SIZE + MAX_MULTIPART_OVERHEAD:
         raise ValueError("Upload khaali hai ya 50 MB limit se badi hai.")
     raw = (
         "Content-Type: {}\r\nMIME-Version: 1.0\r\n\r\n".format(content_type).encode("latin-1")
@@ -318,6 +384,7 @@ def parse_multipart(handler):
     message = BytesParser(policy=policy.default).parsebytes(raw)
     fields = {}
     files = []
+    total_file_bytes = 0
     for part in message.walk():
         if part.is_multipart():
             continue
@@ -325,6 +392,9 @@ def parse_multipart(handler):
         filename = part.get_filename()
         payload = part.get_payload(decode=True) or b""
         if filename:
+            total_file_bytes += len(payload)
+            if total_file_bytes > MAX_UPLOAD_SIZE:
+                raise ValueError("Selected report files exceed the 50 MB upload limit.")
             files.append({
                 "filename": Path(filename.replace("\\", "/")).name,
                 "content": payload,
@@ -393,7 +463,7 @@ def duplicate_upload_exists(connection, hospital, pharmacy, report_type, digest)
 
 
 def prepare_import(filename, content, report_type, mapping):
-    headers, rows = read_rows(filename, content)
+    headers, rows = iter_report_rows(filename, content)
     if report_type not in REPORT_TYPES:
         raise ValueError("Select a valid report type.")
     if not isinstance(mapping, dict):
@@ -535,7 +605,6 @@ def aggregate(start, end, hospital, pharmacy):
     params = [start, end]
     add_facility_filters(conditions, params, hospital, pharmacy)
     where = " AND ".join(conditions)
-    due_conditions = [*conditions, "u.report_type = 'sales'"]
     with connect() as connection:
         totals = connection.execute(
             """SELECT u.report_type, SUM(t.amount) AS amount, COUNT(*) AS rows
@@ -548,7 +617,8 @@ def aggregate(start, end, hospital, pharmacy):
             """ AS pharmacy, u.report_type, SUM(t.amount) AS amount, COUNT(*) AS rows,
                       SUM(t.cash_due) AS cash_due, SUM(t.credit_due) AS credit_due,
                       COUNT(t.cash_due) AS cash_due_rows,
-                      COUNT(t.credit_due) AS credit_due_rows
+                      COUNT(t.credit_due) AS credit_due_rows,
+                      MAX(t.txn_date) AS latest_date
                FROM transactions t JOIN uploads u ON u.id = t.upload_id
                WHERE """ + where + " GROUP BY hospital, pharmacy, u.report_type",
             params,
@@ -562,24 +632,20 @@ def aggregate(start, end, hospital, pharmacy):
             " ORDER BY amount DESC, supplier COLLATE NOCASE",
             params,
         ).fetchall()
-        due = connection.execute(
-            """SELECT SUM(t.cash_due) AS cash_due, COUNT(t.cash_due) AS cash_due_rows,
-                      SUM(t.credit_due) AS credit_due, COUNT(t.credit_due) AS credit_due_rows
-               FROM transactions t JOIN uploads u ON u.id = t.upload_id
-               WHERE """ + " AND ".join(due_conditions),
-            params,
-        ).fetchone()
-        latest_date = connection.execute(
-            """SELECT MAX(t.txn_date) AS latest_date
-               FROM transactions t JOIN uploads u ON u.id = t.upload_id
-               WHERE """ + where,
-            params,
-        ).fetchone()["latest_date"]
     values = {report_type: {"amount": 0, "rows": 0} for report_type in REPORT_TYPES}
     for row in totals:
         values[row["report_type"]] = {"amount": row["amount"] or 0, "rows": row["rows"]}
     by_facility = {}
+    due = {
+        "cash_due": {"amount": 0, "rows": 0},
+        "credit_due": {"amount": 0, "rows": 0},
+    }
+    latest_date = None
     for row in facilities:
+        if row["latest_date"] and (
+            latest_date is None or row["latest_date"] > latest_date
+        ):
+            latest_date = row["latest_date"]
         key = "{}|{}".format(row["hospital"], row["pharmacy"])
         if key not in by_facility:
             by_facility[key] = {
@@ -604,12 +670,16 @@ def aggregate(start, end, hospital, pharmacy):
             by_facility[key]["credit_due"] = row["credit_due"] or 0
             by_facility[key]["cash_due_rows"] = row["cash_due_rows"] or 0
             by_facility[key]["credit_due_rows"] = row["credit_due_rows"] or 0
+            due["cash_due"]["amount"] += row["cash_due"] or 0
+            due["cash_due"]["rows"] += row["cash_due_rows"] or 0
+            due["credit_due"]["amount"] += row["credit_due"] or 0
+            due["credit_due"]["rows"] += row["credit_due_rows"] or 0
     return {
         "latest_date": latest_date,
         "totals": values,
         "due_totals": {
-            "cash_due": {"amount": due["cash_due"] or 0, "rows": due["cash_due_rows"]},
-            "credit_due": {"amount": due["credit_due"] or 0, "rows": due["credit_due_rows"]},
+            "cash_due": due["cash_due"],
+            "credit_due": due["credit_due"],
         },
         "facilities": sorted(by_facility.values(), key=lambda item: (item["hospital"], item["pharmacy"])),
         "supplier_totals": [
@@ -624,11 +694,182 @@ def aggregate(start, end, hospital, pharmacy):
     }
 
 
-def latest_transaction_date():
+def _summary_daily_rows(start, end, compare_start, compare_end):
     with connect() as connection:
         return connection.execute(
-            "SELECT MAX(txn_date) AS latest_date FROM transactions"
-        ).fetchone()["latest_date"]
+            """SELECT t.txn_date AS date, """ + HOSPITAL_SQL + """ AS hospital,
+                      """ + PHARMACY_SQL + """ AS pharmacy, u.report_type,
+                      SUM(t.amount) AS amount, COUNT(*) AS rows,
+                      SUM(t.cash_due) AS cash_due, SUM(t.credit_due) AS credit_due,
+                      COUNT(t.cash_due) AS cash_due_rows,
+                      COUNT(t.credit_due) AS credit_due_rows
+               FROM transactions t JOIN uploads u ON u.id = t.upload_id
+               WHERE (t.txn_date >= ? AND t.txn_date <= ?)
+                  OR (t.txn_date >= ? AND t.txn_date <= ?)
+               GROUP BY date, hospital, pharmacy, u.report_type""",
+            (start, end, compare_start, compare_end),
+        ).fetchall()
+
+
+def _summary_supplier_rows(start, end):
+    with connect() as connection:
+        return connection.execute(
+            "SELECT " + HOSPITAL_SQL + " AS hospital, " + PHARMACY_SQL +
+            """ AS pharmacy, TRIM(t.supplier) AS supplier, SUM(t.amount) AS amount
+               FROM transactions t JOIN uploads u ON u.id = t.upload_id
+               WHERE t.txn_date >= ? AND t.txn_date <= ?
+                 AND u.report_type = 'purchase' AND TRIM(t.supplier) != ''
+               GROUP BY hospital, pharmacy, TRIM(t.supplier) COLLATE NOCASE
+               ORDER BY amount DESC, supplier COLLATE NOCASE""",
+            (start, end),
+        ).fetchall()
+
+
+def _scope_summary_rows(rows, hospital, pharmacy):
+    return [
+        row for row in rows
+        if (hospital == "all" or row["hospital"] == hospital)
+        and (pharmacy == "all" or row["pharmacy"] == pharmacy)
+    ]
+
+
+def _scope_supplier_rows(rows, hospital, pharmacy):
+    return [
+        {
+            "hospital": row["hospital"],
+            "pharmacy": row["pharmacy"],
+            "supplier": row["supplier"],
+            "amount": row["amount"] or 0,
+        }
+        for row in rows
+        if (hospital == "all" or row["hospital"] == hospital)
+        and (pharmacy == "all" or row["pharmacy"] == pharmacy)
+    ]
+
+
+def _aggregate_from_daily_rows(rows, suppliers):
+    values = {report_type: {"amount": 0, "rows": 0} for report_type in REPORT_TYPES}
+    by_facility = {}
+    due = {
+        "cash_due": {"amount": 0, "rows": 0},
+        "credit_due": {"amount": 0, "rows": 0},
+    }
+    latest_date = None
+    for row in rows:
+        report_type = row["report_type"]
+        amount = row["amount"] or 0
+        row_count = row["rows"]
+        values[report_type]["amount"] += amount
+        values[report_type]["rows"] += row_count
+        if latest_date is None or row["date"] > latest_date:
+            latest_date = row["date"]
+        key = (row["hospital"], row["pharmacy"])
+        if key not in by_facility:
+            by_facility[key] = {
+                "hospital": row["hospital"],
+                "pharmacy": row["pharmacy"],
+                "sales": 0,
+                "collection": 0,
+                "purchase": 0,
+                "sales_rows": 0,
+                "collection_rows": 0,
+                "purchase_rows": 0,
+                "cash_due": 0,
+                "credit_due": 0,
+                "cash_due_rows": 0,
+                "credit_due_rows": 0,
+            }
+        facility = by_facility[key]
+        facility[report_type] += amount
+        facility[report_type + "_rows"] += row_count
+        if report_type == "sales":
+            cash_due = row["cash_due"] or 0
+            credit_due = row["credit_due"] or 0
+            cash_due_rows = row["cash_due_rows"] or 0
+            credit_due_rows = row["credit_due_rows"] or 0
+            facility["cash_due"] += cash_due
+            facility["credit_due"] += credit_due
+            facility["cash_due_rows"] += cash_due_rows
+            facility["credit_due_rows"] += credit_due_rows
+            due["cash_due"]["amount"] += cash_due
+            due["cash_due"]["rows"] += cash_due_rows
+            due["credit_due"]["amount"] += credit_due
+            due["credit_due"]["rows"] += credit_due_rows
+    return {
+        "latest_date": latest_date,
+        "totals": values,
+        "due_totals": due,
+        "facilities": sorted(
+            by_facility.values(),
+            key=lambda item: (item["hospital"], item["pharmacy"]),
+        ),
+        "supplier_totals": suppliers,
+    }
+
+
+def _trend_from_daily_rows(rows):
+    points = {}
+    for row in rows:
+        month = row["date"][:7]
+        point = points.setdefault(
+            month,
+            {
+                "month": month,
+                "sales": 0,
+                "collection": 0,
+                "purchase": 0,
+                "cash_due": 0,
+                "credit_due": 0,
+                "cash_due_rows": 0,
+                "credit_due_rows": 0,
+                "sales_rows": 0,
+            },
+        )
+        report_type = row["report_type"]
+        point[report_type] += row["amount"] or 0
+        if report_type == "sales":
+            point["sales_rows"] += row["rows"]
+        point["cash_due"] += row["cash_due"] or 0
+        point["credit_due"] += row["credit_due"] or 0
+        point["cash_due_rows"] += row["cash_due_rows"] or 0
+        point["credit_due_rows"] += row["credit_due_rows"] or 0
+    return [points[month] for month in sorted(points)]
+
+
+def _hospital_monthly_from_daily_rows(rows):
+    points = {}
+    for row in rows:
+        key = (row["date"][:7], row["hospital"])
+        point = points.setdefault(
+            key,
+            {
+                "month": key[0],
+                "hospital": key[1],
+                "sales": 0,
+                "collection": 0,
+                "purchase": 0,
+                "sales_rows": 0,
+                "collection_rows": 0,
+                "purchase_rows": 0,
+            },
+        )
+        report_type = row["report_type"]
+        point[report_type] += row["amount"] or 0
+        point[report_type + "_rows"] += row["rows"]
+    return [points[key] for key in sorted(points)]
+
+
+def transaction_date_bounds():
+    with connect() as connection:
+        row = connection.execute(
+            "SELECT MIN(txn_date) AS earliest_date, MAX(txn_date) AS latest_date "
+            "FROM transactions"
+        ).fetchone()
+    return dict(row)
+
+
+def latest_transaction_date():
+    return transaction_date_bounds()["latest_date"]
 
 
 def trend(start, end, hospital, pharmacy):
@@ -666,17 +907,20 @@ def trend(start, end, hospital, pharmacy):
     return list(points.values())
 
 
-def hospital_monthly_trend(start, end):
+def hospital_monthly_trend(start, end, hospital, pharmacy):
+    conditions = ["t.txn_date >= ?", "t.txn_date <= ?"]
+    params = [start, end]
+    add_facility_filters(conditions, params, hospital, pharmacy)
     with connect() as connection:
         rows = connection.execute(
             """SELECT strftime('%Y-%m', t.txn_date) AS month,
                       """ + HOSPITAL_SQL + """ AS hospital,
                       u.report_type, SUM(t.amount) AS amount, COUNT(*) AS rows
                FROM transactions t JOIN uploads u ON u.id = t.upload_id
-               WHERE t.txn_date >= ? AND t.txn_date <= ?
+               WHERE """ + " AND ".join(conditions) + """
                GROUP BY month, hospital, u.report_type
                ORDER BY month, hospital""",
-            (start, end),
+            params,
         ).fetchall()
     points = {}
     for row in rows:
@@ -823,9 +1067,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, {"status": "ok"})
             return
         if path == "/api/export-data":
+            date_bounds = transaction_date_bounds()
             self.send_json(200, {
                 "hospitals": list(HOSPITALS),
-                "latest_date": latest_transaction_date(),
+                **date_bounds,
                 "pharmacies": {
                     hospital: list(HOSPITAL_PHARMACIES[hospital])
                     for hospital in HOSPITALS
@@ -897,12 +1142,56 @@ class Handler(BaseHTTPRequestHandler):
                 if start > end or compare_start > compare_end:
                     raise ValueError("Date range ulta hai.")
                 hospital, pharmacy = selected_filters(query)
-                hospital_current = aggregate(start, end, "all", "all")
-                hospital_comparison = aggregate(compare_start, compare_end, "all", "all")
+                date_bounds = transaction_date_bounds()
+                summary_rows = _summary_daily_rows(
+                    start, end, compare_start, compare_end
+                )
+                current_rows = [
+                    row for row in summary_rows if start <= row["date"] <= end
+                ]
+                comparison_rows = [
+                    row for row in summary_rows
+                    if compare_start <= row["date"] <= compare_end
+                ]
+                current_suppliers = _summary_supplier_rows(start, end)
+                comparison_suppliers = _summary_supplier_rows(
+                    compare_start, compare_end
+                )
+                hospital_current = _aggregate_from_daily_rows(
+                    current_rows, _scope_supplier_rows(
+                        current_suppliers, "all", "all"
+                    )
+                )
+                hospital_comparison = _aggregate_from_daily_rows(
+                    comparison_rows, []
+                )
+                current = _aggregate_from_daily_rows(
+                    _scope_summary_rows(current_rows, hospital, pharmacy),
+                    _scope_supplier_rows(current_suppliers, hospital, pharmacy),
+                )
+                comparison = _aggregate_from_daily_rows(
+                    _scope_summary_rows(comparison_rows, hospital, pharmacy),
+                    _scope_supplier_rows(
+                        comparison_suppliers, hospital, pharmacy
+                    ),
+                )
+                if hospital == "all":
+                    facility_current = hospital_current
+                    facility_comparison = hospital_comparison
+                elif pharmacy == "all":
+                    facility_current = current
+                    facility_comparison = comparison
+                else:
+                    facility_current = _aggregate_from_daily_rows(
+                        _scope_summary_rows(current_rows, hospital, "all"), []
+                    )
+                    facility_comparison = _aggregate_from_daily_rows(
+                        _scope_summary_rows(comparison_rows, hospital, "all"), []
+                    )
                 self.send_json(200, {
-                    "latest_date": latest_transaction_date(),
-                    "current": aggregate(start, end, hospital, pharmacy),
-                    "comparison": aggregate(compare_start, compare_end, hospital, pharmacy),
+                    **date_bounds,
+                    "current": current,
+                    "comparison": comparison,
                     "hospital_comparison": {
                         "current": {
                             "facilities": hospital_current["facilities"],
@@ -911,14 +1200,20 @@ class Handler(BaseHTTPRequestHandler):
                         "comparison": {"facilities": hospital_comparison["facilities"]},
                     },
                     "facility_comparison": {
-                        "current": aggregate(start, end, hospital, "all")["facilities"],
-                        "comparison": aggregate(compare_start, compare_end, hospital, "all")["facilities"],
+                        "current": facility_current["facilities"],
+                        "comparison": facility_comparison["facilities"],
                     },
-                    "trend": trend(start, end, hospital, pharmacy),
-                    "trend_comparison": trend(
-                        compare_start, compare_end, hospital, pharmacy
+                    "trend": _trend_from_daily_rows(
+                        _scope_summary_rows(current_rows, hospital, pharmacy)
                     ),
-                    "hospital_monthly": hospital_monthly_trend(start, end),
+                    "trend_comparison": _trend_from_daily_rows(
+                        _scope_summary_rows(
+                            comparison_rows, hospital, pharmacy
+                        )
+                    ),
+                    "hospital_monthly": _hospital_monthly_from_daily_rows(
+                        current_rows
+                    ),
                 })
             except ValueError as error:
                 self.send_error_json(400, str(error))
@@ -954,12 +1249,11 @@ class Handler(BaseHTTPRequestHandler):
                 if len(files) != 1:
                     raise ValueError("Preview one report file at a time.")
                 filename, content = files[0]["filename"], files[0]["content"]
-                headers, rows = read_rows(filename, content)
+                headers = inspect_report_headers(filename, content)
                 self.send_json(200, {
                     "filename": filename,
                     "headers": headers,
                     "suggestions": suggested_mapping(headers),
-                    "row_count": len(rows),
                 })
                 return
             if parsed.path == "/api/batch-import" and not 1 <= len(files) <= len(REPORT_TYPES):
@@ -1049,14 +1343,14 @@ class Handler(BaseHTTPRequestHandler):
                            (upload_id, row_number, txn_date, product, quantity, amount,
                             unit_cost, reference, cash_due, credit_due, supplier)
                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                        [
+                        (
                             (
                                 cursor.lastrowid, *row,
                                 *report["due_by_row"].get(row[0], (None, None)),
                                 report["supplier_by_row"].get(row[0], ""),
                             )
                             for row in report["prepared"]
-                        ],
+                        ),
                     )
                     result_uploads.append({
                         "filename": report["filename"],

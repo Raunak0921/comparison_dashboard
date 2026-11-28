@@ -9,8 +9,11 @@
   let currentSupplierRows = [];
   let currentHospitalSupplierRows = [];
   let currentHospitalMonthly = [];
+  let earliestTransactionDate = null;
   let latestTransactionDate = null;
   let previousMonthRange = null;
+  let activeDashboardModule = "pharmacy";
+  const moduleRangeStates = {pharmacy: null, hospitals: null};
   const byId = id => document.getElementById(id);
   const dateInput = date => date.toISOString().slice(0, 10);
   const parseDate = value => {
@@ -23,7 +26,9 @@
   };
   const periodCaption = range =>
     `Current period: ${displayDate(range.start)} – ${displayDate(range.end)} · ` +
-    `Same dates last year: ${displayDate(shiftYear(range.start))} – ${displayDate(shiftYear(range.end))}`;
+    `${byId("periodFilter").value !== "custom"
+      ? "Same financial year last year"
+      : "Same dates last year"}: ${displayDate(shiftYear(range.start))} – ${displayDate(shiftYear(range.end))}`;
   const displayMonth = value => {
     const [year, month] = value.split("-").map(Number);
     return new Intl.DateTimeFormat("en-IN", {month: "long", year: "numeric"})
@@ -106,7 +111,7 @@
       name.textContent = preview.file.name;
       const details = document.createElement("span");
       const label = reportTypes.find(([type]) => type === preview.reportType)[1];
-      details.textContent = `${label} · ${preview.metadata.row_count.toLocaleString("en-IN")} rows`;
+      details.textContent = `${label} · columns detected; rows are counted during import`;
       item.append(name, details);
       return item;
     }));
@@ -151,7 +156,11 @@
       showImportStatus("Reading selected reports and finding their columns…");
       byId("previewButton").disabled = true;
       const reviewed = [];
-      for (const file of files) {
+      for (const [index, file] of files.entries()) {
+        showImportStatus(
+          `Checking file ${index + 1} of ${files.length}: ${file.name}. ` +
+          "This checks headers without scanning every transaction."
+        );
         const form = new FormData();
         form.append("file", file);
         const response = await fetch("/pharmacy-api/preview", {method: "POST", body: form});
@@ -200,7 +209,10 @@
         report_type: preview.reportType,
         mapping: preview.mapping,
       }))));
-      showImportStatus(`Validating and storing ${filePreviews.length} files…`);
+      showImportStatus(
+        `Importing ${filePreviews.length} report${filePreviews.length === 1 ? "" : "s"}. ` +
+        "Large workbooks can take a few minutes; keep this page open."
+      );
       byId("importButton").disabled = true;
       const response = await fetch("/pharmacy-api/batch-import", {method: "POST", body: form});
       const result = await response.json();
@@ -234,54 +246,96 @@
   }
 
   function setDefaultDates() {
-    byId("periodFilter").value = "custom";
-    byId("startDate").value = "2025-04-01";
-    byId("endDate").value = "2026-03-31";
+    updateFinancialYearOptions();
+    const selectedYear = Number(byId("yearFilter").value.slice(3));
+    byId("periodFilter").value = "financial";
+    const range = financialYearRange(selectedYear);
+    byId("startDate").value = range.start;
+    byId("endDate").value = range.end;
   }
 
-  function yearRange() {
-    const today = new Date();
-    const range = {
-      start: `${today.getFullYear()}-01-01`,
-      end: `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`,
-    };
-    return clampRangeToAvailableData(range);
+  function financialYearStartYear(value) {
+    const date = parseDate(value);
+    return date.getUTCMonth() >= 3 ? date.getUTCFullYear() : date.getUTCFullYear() - 1;
   }
 
-  function clampRangeToAvailableData(range) {
-    if (!latestTransactionDate) return range;
-    const end = range.end > latestTransactionDate ? latestTransactionDate : range.end;
-    return {
-      start: range.start > end ? end : range.start,
-      end,
-    };
+  function financialYearValue(year) {
+    return `fy:${year}`;
+  }
+
+  function financialYearRange(year) {
+    return {start: `${year}-04-01`, end: `${year + 1}-03-31`};
+  }
+
+  const customDateBounds = {start: "2024-01-01", end: "2027-12-31"};
+
+  function updateFinancialYearOptions() {
+    const select = byId("yearFilter");
+    const selected = select.value;
+    const today = dateInput(new Date());
+    const firstYear = Math.min(2024, financialYearStartYear(
+      earliestTransactionDate || latestTransactionDate || today,
+    ));
+    const lastYear = Math.max(2025, latestTransactionDate
+      ? financialYearStartYear(latestTransactionDate)
+      : financialYearStartYear(today));
+    const options = [];
+    for (let year = lastYear; year >= firstYear; year -= 1) {
+      options.push([
+        financialYearValue(year),
+        `${year}–${String((year + 1) % 100).padStart(2, "0")}`,
+      ]);
+    }
+    select.replaceChildren(...options.map(([value, label]) => {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      return option;
+    }));
+    select.value = options.some(([value]) => value === selected)
+      ? selected
+      : financialYearValue(lastYear);
   }
 
   function currentRange() {
-    const selectedPeriod = byId("periodFilter").value;
-    if (selectedPeriod === "custom") {
-      return clampRangeToAvailableData({
-        start: byId("startDate").value,
-        end: byId("endDate").value,
-      });
+    const selectedYear = Number(byId("yearFilter").value.slice(3));
+    const year = Number.isInteger(selectedYear)
+      ? selectedYear
+      : financialYearStartYear(dateInput(new Date()));
+    if (byId("periodFilter").value !== "custom") {
+      return financialYearRange(year);
     }
-    if (selectedPeriod === "year") {
-      return yearRange();
-    }
-    return yearRange();
+    const bounds = customDateBounds;
+    return {
+      start: byId("startDate").value < bounds.start
+        ? bounds.start
+        : byId("startDate").value,
+      end: byId("endDate").value > bounds.end
+        ? bounds.end
+        : byId("endDate").value,
+    };
   }
 
   function updateDateControls() {
     const customRange = byId("periodFilter").value === "custom";
+    const year = Number(byId("yearFilter").value.slice(3));
+    const bounds = customRange ? customDateBounds : financialYearRange(year);
+    const range = currentRange();
+    byId("yearFilter").closest("label").classList.toggle("hidden", customRange);
     byId("startDateGroup").classList.toggle("hidden", !customRange);
     byId("endDateGroup").classList.toggle("hidden", !customRange);
-    if (latestTransactionDate) {
-      byId("startDate").max = latestTransactionDate;
-      byId("endDate").max = latestTransactionDate;
-    } else {
-      byId("startDate").removeAttribute("max");
-      byId("endDate").removeAttribute("max");
+    if (!customRange) {
+      const financialRange = financialYearRange(year);
+      byId("startDate").value = financialRange.start;
+      byId("endDate").value = financialRange.end;
+    } else if (range.start > range.end) {
+      byId("startDate").value = customDateBounds.start;
+      byId("endDate").value = customDateBounds.end;
     }
+    byId("startDate").min = bounds.start;
+    byId("startDate").max = bounds.end;
+    byId("endDate").min = bounds.start;
+    byId("endDate").max = bounds.end;
   }
 
   function metricCard(label, reportType, current, comparison) {
@@ -290,7 +344,7 @@
     const isPending = reportType === "pending";
     const lowerIsBetter = isPending || reportType === "cash_due" ||
       reportType === "credit_due";
-    const metricClass = isPending ? " pending-metric" : "";
+    const metricClass = ` metric-${reportType}${isPending ? " pending-metric" : ""}`;
     const pendingValueClass = isPending
       ? ` ${now.amount > 0 ? "pending-outstanding" : "pending-settled"}`
       : "";
@@ -318,8 +372,8 @@
     return `<article class="metric-card${metricClass}">
       <div class="metric-label">${label}</div>
       <div class="metric-value${pendingValueClass}">${money(now.amount)}</div>
-      <div class="metric-compare">Same dates last year: ${money(before.amount)}<br>
-        <span class="delta ${trendClass}">${trendText} ${money(Math.abs(difference))}${percentText} ${difference > 0 ? "higher" : difference < 0 ? "lower" : "unchanged"}</span>
+      <div class="metric-compare">
+        <span class="delta ${trendClass}">Change: ${trendText} ${money(Math.abs(difference))}${percentText}</span>
       </div>
     </article>`;
   }
@@ -349,12 +403,34 @@
     };
   }
 
+  function supplierKey(supplier) {
+    return String(supplier || "").trim().replace(/\s+/g, " ").toLocaleLowerCase("en-IN");
+  }
+
+  let supplierColors = new Map();
+
+  function setSupplierColors(rows) {
+    const keys = [...new Set(rows
+      .map(row => supplierKey(row.supplier))
+      .filter(Boolean))].sort((first, second) => first.localeCompare(second, "en-IN"));
+    supplierColors = new Map(keys.map((key, index) => {
+      const hue = (index * 360 / keys.length).toFixed(1);
+      const color = `hsl(${hue} 78% 28%)`;
+      return [key, color];
+    }));
+  }
+
+  function supplierColor(supplier) {
+    return supplierColors.get(supplierKey(supplier)) || "#536878";
+  }
+
   function renderSupplierChart(container, supplierRows, mode) {
+    container.classList.toggle("supplier-chart-all", mode === "all");
     const totals = new Map();
     supplierRows.forEach(row => {
       const supplier = String(row.supplier || "").trim();
       if (!supplier || !Number.isFinite(Number(row.amount))) return;
-      const key = supplier.toLocaleLowerCase("en-IN");
+      const key = supplierKey(supplier);
       const total = totals.get(key) || {supplier, amount: 0};
       total.amount += Number(row.amount);
       totals.set(key, total);
@@ -362,53 +438,74 @@
     const sorted = [...totals.values()]
       .sort((first, second) =>
         second.amount - first.amount || first.supplier.localeCompare(second.supplier));
-    let visible = sorted;
-    if (mode === "top") {
-      visible = sorted.slice(0, 5);
-    } else if (mode === "bottom") {
-      visible = sorted.slice(-5).reverse();
-    } else if (mode === "ends") {
-      const top = sorted.slice(0, 5);
-      const topNames = new Set(top.map(row => row.supplier));
-      visible = top.concat(sorted.slice(-5).reverse().filter(row => !topNames.has(row.supplier)));
-    }
-    if (!visible.length) {
+    if (!sorted.length) {
       container.innerHTML = '<p class="empty-cell">No supplier purchase data for the selected filters.</p>';
       return;
     }
-    const maximum = Math.max(...visible.map(row => Math.abs(row.amount)), 1);
-    const highestCount = Math.min(5, sorted.length);
+    const highest = sorted.slice(0, 5);
+    const highestNames = new Set(highest.map(row => row.supplier));
+    const lowest = sorted.slice(-5).reverse()
+      .filter(row => !highestNames.has(row.supplier));
+    const groups = mode === "ends"
+      ? [
+          {title: "Highest purchase amounts", rows: highest, low: false},
+          {title: "Lowest purchase amounts", rows: lowest, low: true},
+        ].filter(group => group.rows.length)
+      : [{
+          title: mode === "all" ? `All ${sorted.length} suppliers` :
+            mode === "bottom" ? "Lowest purchase amounts" : "Highest purchase amounts",
+          rows: mode === "all" ? sorted :
+            mode === "bottom" ? sorted.slice(-5).reverse() : highest,
+          low: mode === "bottom",
+        }];
     const fragment = document.createDocumentFragment();
-    visible.forEach((row, index) => {
-      if (index === 0 && mode !== "all") {
+    groups.forEach(group => {
+      const section = document.createElement("div");
+      section.className = "supplier-chart-group" +
+        (mode === "ends" ? " supplier-chart-pair" : " supplier-chart-group-all");
+      if (group.title) {
         const title = document.createElement("h4");
-        title.className = "supplier-group-label";
-        title.textContent = mode === "bottom" ? "Lowest purchase amounts" : "Highest purchase amounts";
-        fragment.appendChild(title);
-      } else if (mode === "ends" && sorted.length > 5 && index === highestCount) {
-        const title = document.createElement("h4");
-        title.className = "supplier-group-label supplier-group-low";
-        title.textContent = "Lowest purchase amounts";
-        fragment.appendChild(title);
+        title.className = "supplier-group-label" + (group.low ? " supplier-group-low" : "");
+        title.textContent = group.title;
+        section.appendChild(title);
       }
-      const item = document.createElement("div");
-      item.className = "supplier-bar-row";
-      item.setAttribute("aria-label", `${row.supplier}: ${money(row.amount)}`);
-      const name = document.createElement("span");
-      name.className = "supplier-bar-name";
-      name.title = row.supplier;
-      name.textContent = row.supplier;
-      const track = document.createElement("span");
-      track.className = "supplier-bar-track";
-      const bar = document.createElement("span");
-      bar.className = `supplier-bar${mode === "bottom" || (mode === "ends" && index >= highestCount) ? " supplier-bar-low" : ""}`;
-      bar.style.width = `${Math.max(row.amount ? 2 : 0, Math.abs(row.amount) / maximum * 100)}%`;
-      track.appendChild(bar);
-      const amount = document.createElement("strong");
-      amount.className = "supplier-bar-amount";
-      amount.textContent = money(row.amount);
-      item.append(name, track, amount);
-      fragment.appendChild(item);
+      const table = document.createElement("table");
+      table.className = "supplier-ranking-table";
+      table.setAttribute("aria-label", group.title);
+      const tableHead = table.createTHead();
+      tableHead.className = "supplier-ranking-visually-hidden";
+      const head = tableHead.insertRow();
+      ["Rank", "Supplier", "Purchase amount"].forEach(label => {
+        const cell = document.createElement("th");
+        cell.scope = "col";
+        cell.textContent = label;
+        head.appendChild(cell);
+      });
+      const body = table.createTBody();
+      group.rows.forEach((row, index) => {
+        const line = body.insertRow();
+        const values = [
+          `${index + 1}`,
+          row.supplier,
+          money(row.amount),
+        ];
+        values.forEach((value, column) => {
+          const cell = line.insertCell();
+          if (column === 1) {
+            const name = document.createElement("span");
+            name.className = "supplier-ranking-name";
+            name.style.color = supplierColor(row.supplier);
+            name.textContent = row.supplier;
+            cell.appendChild(name);
+          } else {
+            cell.textContent = value;
+          }
+          if (column === 0) cell.className = "supplier-ranking-number";
+          if (column === 2) cell.className = "supplier-ranking-value";
+        });
+      });
+      section.appendChild(table);
+      fragment.appendChild(section);
     });
     container.replaceChildren(fragment);
   }
@@ -431,29 +528,35 @@
     return totals;
   }
 
-  function appendHospitalComparisonCell(row, amount, available,
-    previousAmount, previousAvailable, options = {}) {
-    const cell = document.createElement("td");
-    if (options.pending) cell.className = "hospital-pending-cell";
+  function appendHospitalComparisonMetric(metric, hospital, index, amount,
+    available, previousAmount, previousAvailable, options = {}) {
+    const row = document.createElement("div");
+    row.className = "hospital-comparison-hospital-row";
+    const hospitalName = document.createElement("span");
+    hospitalName.className = "hospital-facility-title hospital-key-" + index;
+    hospitalName.textContent = hospital;
+    const data = document.createElement("div");
+    data.className = "hospital-comparison-hospital-data";
     const value = document.createElement("strong");
     value.className = "hospital-comparison-value";
     value.textContent = available ? money(amount) : (options.noData ? "No data" : "Unavailable");
     if (options.pending && available && amount > 0) {
       value.classList.add("pending-outstanding");
     }
-    cell.appendChild(value);
+    data.appendChild(value);
     if (available && previousAvailable && previousAmount !== 0) {
       const change = changeIndicator(amount, previousAmount, Boolean(options.lowerIsBetter));
       change.classList.add("hospital-comparison-change");
       change.append(document.createTextNode(" vs last year"));
-      cell.appendChild(change);
+      data.appendChild(change);
     } else {
       const note = document.createElement("span");
       note.className = "hospital-comparison-change-neutral";
       note.textContent = previousAvailable ? "No prior value" : "No prior data";
-      cell.appendChild(note);
+      data.appendChild(note);
     }
-    row.appendChild(cell);
+    row.append(hospitalName, data);
+    metric.appendChild(row);
   }
 
   function hasHospitalReportData(amount, rows) {
@@ -465,18 +568,26 @@
     const container = byId("hospitalFacilitySummaries");
     const currentByHospital = aggregateFacilitiesByHospital(facilities);
     const previousByHospital = aggregateFacilitiesByHospital(comparisonFacilities);
-    const rows = hospitals.map((hospital, index) => {
+    const definitions = [
+      {label: "Sales revenue"},
+      {label: "Collection"},
+      {label: "Purchase value"},
+      {label: "Pending"},
+      {label: "Cash due"},
+      {label: "Credit due"},
+    ];
+    const cards = definitions.map(({label}) => {
+      const card = document.createElement("article");
+      card.className = "hospital-comparison-kpi";
+      const heading = document.createElement("h3");
+      heading.className = "hospital-comparison-kpi-label";
+      heading.textContent = label;
+      card.appendChild(heading);
+      return card;
+    });
+    hospitals.forEach((hospital, index) => {
       const current = currentByHospital.get(hospital);
       const previous = previousByHospital.get(hospital);
-      const row = document.createElement("tr");
-      const headingCell = document.createElement("th");
-      headingCell.scope = "row";
-      headingCell.className = "hospital-comparison-name";
-      const heading = document.createElement("span");
-      heading.className = "hospital-facility-title hospital-key-" + index;
-      heading.textContent = hospital;
-      headingCell.appendChild(heading);
-      row.appendChild(headingCell);
       const hasSales = current.sales_rows > 0;
       const hadSales = previous.sales_rows > 0;
       const cashAvailable = hasSales && current.cash_due_rows >= current.sales_rows;
@@ -487,32 +598,35 @@
         previous.credit_due_rows >= previous.sales_rows;
       const pendingAvailable = cashAvailable && creditAvailable;
       const previousPendingAvailable = previousCashAvailable && previousCreditAvailable;
-      appendHospitalComparisonCell(row, current.sales, hasSales,
-        previous.sales, hadSales, {noData: true});
-      appendHospitalComparisonCell(row, current.collection,
+      appendHospitalComparisonMetric(cards[0], hospital, index,
+        current.sales, hasSales, previous.sales, hadSales, {noData: true});
+      appendHospitalComparisonMetric(cards[1], hospital, index,
+        current.collection,
         hasHospitalReportData(current.collection, current.collection_rows),
         previous.collection,
         hasHospitalReportData(previous.collection, previous.collection_rows),
         {noData: true});
-      appendHospitalComparisonCell(row, current.purchase,
+      appendHospitalComparisonMetric(cards[2], hospital, index,
+        current.purchase,
         hasHospitalReportData(current.purchase, current.purchase_rows),
         previous.purchase,
         hasHospitalReportData(previous.purchase, previous.purchase_rows),
         {noData: true});
-      appendHospitalComparisonCell(row,
+      appendHospitalComparisonMetric(cards[3], hospital, index,
         current.cash_due + current.credit_due, pendingAvailable,
         previous.cash_due + previous.credit_due, previousPendingAvailable,
         {pending: true, noData: !hasSales,
           lowerIsBetter: true});
-      appendHospitalComparisonCell(row, current.cash_due, cashAvailable,
+      appendHospitalComparisonMetric(cards[4], hospital, index,
+        current.cash_due, cashAvailable,
         previous.cash_due, previousCashAvailable,
         {noData: !hasSales, lowerIsBetter: true});
-      appendHospitalComparisonCell(row, current.credit_due, creditAvailable,
+      appendHospitalComparisonMetric(cards[5], hospital, index,
+        current.credit_due, creditAvailable,
         previous.credit_due, previousCreditAvailable,
         {noData: !hasSales, lowerIsBetter: true});
-      return row;
     });
-    container.replaceChildren(...rows);
+    container.replaceChildren(...cards);
   }
 
   function renderHospitalSupplierCharts(supplierRows, mode, range) {
@@ -537,6 +651,28 @@
   }
 
   function setDashboardModule(module) {
+    if (module === "pharmacy" || module === "hospitals") {
+      if (activeDashboardModule === "pharmacy" || activeDashboardModule === "hospitals") {
+        moduleRangeStates[activeDashboardModule] = {
+          year: byId("yearFilter").value,
+          period: byId("periodFilter").value,
+          start: byId("startDate").value,
+          end: byId("endDate").value,
+        };
+      }
+      activeDashboardModule = module;
+      const saved = moduleRangeStates[module];
+      if (saved) {
+        byId("yearFilter").value = saved.year;
+        byId("periodFilter").value = saved.period;
+        byId("startDate").value = saved.start;
+        byId("endDate").value = saved.end;
+        updateDateControls();
+      } else if (module === "hospitals") {
+        byId("periodFilter").value = "financial";
+        updateDateControls();
+      }
+    }
     const isHospitalModule = module === "hospitals";
     const isDataModule = module === "data";
     document.body.dataset.module = isDataModule
@@ -555,6 +691,9 @@
     byId("filterEyebrow").textContent =
       isDataModule ? "REPORT FILES" :
         isHospitalModule ? "ALL HOSPITALS · SAME DATES LAST YEAR" : "SAME DATES · YEAR-ON-YEAR";
+    if (module === "pharmacy" || module === "hospitals") {
+      loadDashboard();
+    }
   }
 
   function renderFacilities(currentFacilities, comparisonFacilities, selectedHospital, selectedPharmacy) {
@@ -897,7 +1036,7 @@
       ].forEach(([period, amount]) => {
         const bar = document.createElement("span");
         bar.className = `month-chart-bar ${period}`;
-        bar.style.height = `${Math.max(amount ? 4 : 0, amount / maximum * 100)}%`;
+        bar.style.height = `${Math.max(amount ? 4 : 0, amount / maximum * 72)}%`;
         bar.setAttribute("aria-hidden", "true");
         bars.appendChild(bar);
       });
@@ -934,6 +1073,17 @@
     const totalBars = document.createElement("span");
     totalBars.className = "month-chart-bars";
     totalBars.setAttribute("aria-hidden", "true");
+    const totalMaximum = Math.max(currentTotal, previousTotal, 1);
+    [
+      ["current", currentTotal],
+      ["previous", previousTotal],
+    ].forEach(([period, amount]) => {
+      const bar = document.createElement("span");
+      bar.className = `month-chart-bar ${period}`;
+      bar.style.height = `${amount ? amount / totalMaximum * 100 : 0}%`;
+      bar.setAttribute("aria-hidden", "true");
+      totalBars.appendChild(bar);
+    });
     const totalLabel = document.createElement("span");
     totalLabel.className = "month-chart-label";
     totalLabel.textContent = "Grand total";
@@ -1030,6 +1180,7 @@
   function selectMonth(month) {
     if (!previousMonthRange) {
       previousMonthRange = {
+        financialYear: byId("yearFilter").value,
         period: byId("periodFilter").value,
         start: byId("startDate").value,
         end: byId("endDate").value,
@@ -1039,6 +1190,9 @@
     const start = new Date(Date.UTC(year, monthNumber - 1, 1));
     const end = new Date(Date.UTC(year, monthNumber, 0));
     const toInput = value => value.toISOString().slice(0, 10);
+    byId("yearFilter").value = financialYearValue(
+      financialYearStartYear(`${month}-01`),
+    );
     byId("periodFilter").value = "custom";
     byId("startDate").value = toInput(start);
     byId("endDate").value = toInput(end);
@@ -1061,7 +1215,7 @@
       byId("hospitalSupplierCharts").innerHTML =
         '<p class="empty-cell">Select a valid date range.</p>';
       byId("hospitalFacilitySummaries").innerHTML =
-        '<tr><td colspan="7" class="hospital-summary-empty">Select a valid date range.</td></tr>';
+        '<p class="hospital-summary-empty">Select a valid date range.</p>';
       byId("metricGrid").innerHTML = '<div class="metric-card loading-card">The start date must be on or before the end date.</div>';
       return false;
     }
@@ -1075,7 +1229,7 @@
     });
     byId("comparisonCaption").textContent = periodCaption(current);
     byId("hospitalFacilitySummaries").innerHTML =
-      '<tr><td colspan="7" class="hospital-summary-empty">Loading hospital comparison…</td></tr>';
+      '<p class="hospital-summary-empty">Loading hospital comparison…</p>';
     byId("hospitalSupplierCharts").innerHTML =
       '<p class="empty-cell">Loading hospital supplier purchases…</p>';
     byId("metricGrid").innerHTML = '<div class="metric-card loading-card">Loading comparison…</div>';
@@ -1085,13 +1239,27 @@
       const data = await response.json();
       if (requestId !== dashboardLoadRequest) return false;
       if (!response.ok) throw new Error(data.error || "Dashboard load nahi ho saka.");
-      if (data.latest_date !== null &&
-          (typeof data.latest_date !== "string" ||
-           !/^\d{4}-\d{2}-\d{2}$/.test(data.latest_date))) {
-        throw new Error("Latest available report date is invalid.");
+      for (const [key, label] of [
+        ["earliest_date", "Earliest"],
+        ["latest_date", "Latest"],
+      ]) {
+        if (data[key] !== undefined && data[key] !== null &&
+            (typeof data[key] !== "string" ||
+             !/^\d{4}-\d{2}-\d{2}$/.test(data[key]))) {
+          throw new Error(`${label} available report date is invalid.`);
+        }
       }
-      if (data.latest_date !== latestTransactionDate) {
+      if (data.latest_date === undefined) {
+        throw new Error("Latest available report date is missing.");
+      }
+      const earliestDate = data.earliest_date === undefined
+        ? null
+        : data.earliest_date;
+      if (data.latest_date !== latestTransactionDate ||
+          earliestDate !== earliestTransactionDate) {
         latestTransactionDate = data.latest_date;
+        earliestTransactionDate = earliestDate;
+        updateFinancialYearOptions();
         updateDateControls();
         const availableRange = currentRange();
         if (availableRange.start !== current.start || availableRange.end !== current.end) {
@@ -1119,6 +1287,7 @@
       if (!Array.isArray(currentHospitalSupplierRows)) {
         throw new Error("Hospital supplier data could not be loaded.");
       }
+      setSupplierColors([...currentSupplierRows, ...currentHospitalSupplierRows]);
       renderSupplierChart(
         byId("supplierChart"),
         currentSupplierRows,
@@ -1188,6 +1357,7 @@
         ...current,
         hospital: byId("hospitalFilter").value,
         pharmacy: byId("pharmacyFilter").value,
+        financialYear: byId("yearFilter").value,
         period: byId("periodFilter").value,
         chartMetric: byId("chartMetric").value,
         hospitalMonthlyMetric: byId("hospitalMonthlyMetric").value,
@@ -1198,7 +1368,7 @@
     } catch (error) {
       if (requestId !== dashboardLoadRequest) return false;
       byId("hospitalFacilitySummaries").innerHTML =
-        `<tr><td colspan="7" class="hospital-summary-empty">${escapeHtml(error.message)}</td></tr>`;
+        `<p class="hospital-summary-empty">${escapeHtml(error.message)}</p>`;
       byId("hospitalSupplierCharts").innerHTML =
         `<p class="empty-cell">${escapeHtml(error.message)}</p>`;
       if (!kpisRendered) {
@@ -1221,7 +1391,7 @@
     try {
       const [dataResponse, styleResponse] = await Promise.all([
         fetch("/pharmacy-api/export-data"),
-        fetch("/styles.css"),
+        fetch("/pharmacy/styles.css"),
       ]);
       let data;
       if (dataResponse.ok) {
@@ -1280,6 +1450,7 @@
         ...currentRange(),
         hospital: byId("hospitalFilter").value,
         pharmacy: byId("pharmacyFilter").value,
+        financialYear: byId("yearFilter").value,
         period: byId("periodFilter").value,
         chartMetric: byId("chartMetric").value,
         hospitalMonthlyMetric: byId("hospitalMonthlyMetric").value,
@@ -1327,6 +1498,7 @@
       const exportControls = {
         hospitalFilter: state.hospital,
         pharmacyFilter: state.pharmacy,
+        yearFilter: state.financialYear,
         periodFilter: state.period,
         startDate: state.start,
         endDate: state.end,
@@ -1421,14 +1593,15 @@
       Math.min(date.getUTCDate(), new Date(Date.UTC(year, month + 1, 0)).getUTCDate()))));
   };
   const pharmacyLabel = value => value === "Pharmacy" ? value : value + " Pharmacy";
-  const initialStart = initialState.start;
-  const initialEnd = initialState.end;
   const monthGranularity = reportData.granularity === "month";
+  let earliestDataDate = reportData.earliest_date || null;
   let latestDataDate = reportData.latest_date || (reportData.daily || []).reduce(
     (latest, point) => point.date && (!latest || point.date > latest) ? point.date : latest,
     null,
   );
   let previousMonthRange = null;
+  let activeDashboardModule = "pharmacy";
+  const moduleRangeStates = {pharmacy: null, hospitals: null};
   function rangeLabel(range) {
     return monthGranularity
       ? displayMonth(range.start.slice(0, 7)) + " – " + displayMonth(range.end.slice(0, 7))
@@ -1436,7 +1609,10 @@
   }
   function periodCaption(range) {
     const previous = {start: shiftYear(range.start), end: shiftYear(range.end)};
-    return "Current period: " + rangeLabel(range) + " · Same dates last year: " +
+    const comparisonLabel = $("periodFilter").value !== "custom"
+      ? "Same financial year last year"
+      : "Same dates last year";
+    return "Current period: " + rangeLabel(range) + " · " + comparisonLabel + ": " +
       rangeLabel(previous);
   }
 
@@ -1446,35 +1622,95 @@
     return dateInput(new Date(Date.UTC(year, month + (endOfMonth ? 0 : -1), endOfMonth ? 0 : 1)));
   }
 
-  function yearRange() {
-    const today = new Date();
-    const range = {
-      start: dateInput(new Date(Date.UTC(today.getFullYear(), 0, 1))),
-      end: dateInput(new Date(Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()))),
-    };
-    return clampRangeToAvailableData(range);
+  function financialYearStartYear(value) {
+    const date = parseDate(value);
+    return date.getUTCMonth() >= 3 ? date.getUTCFullYear() : date.getUTCFullYear() - 1;
   }
 
-  function clampRangeToAvailableData(range) {
-    if (!latestDataDate) return range;
-    const end = range.end > latestDataDate ? latestDataDate : range.end;
-    return {start: range.start > end ? end : range.start, end};
+  function financialYearValue(year) {
+    return "fy:" + year;
+  }
+
+  function financialYearRange(year) {
+    return {
+      start: year + "-04-01",
+      end: (year + 1) + "-03-31",
+    };
+  }
+
+  const customDateBounds = {
+    start: "2024-01-01",
+    end: "2027-12-31",
+  };
+
+  function updateFinancialYearOptions() {
+    const select = $("yearFilter");
+    const selected = select.value;
+    const today = dateInput(new Date());
+    const firstYear = Math.min(2024, financialYearStartYear(
+      earliestDataDate || latestDataDate || today,
+    ));
+    const lastYear = Math.max(2025, latestDataDate
+      ? financialYearStartYear(latestDataDate)
+      : financialYearStartYear(today));
+    const options = [];
+    for (let year = lastYear; year >= firstYear; year -= 1) {
+      options.push([
+        financialYearValue(year),
+        year + "–" + String((year + 1) % 100).padStart(2, "0"),
+      ]);
+    }
+    select.replaceChildren(...options.map(([value, label]) => {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      return option;
+    }));
+    select.value = options.some(([value]) => value === selected)
+      ? selected
+      : financialYearValue(lastYear);
   }
 
   function currentRange() {
-    if ($("periodFilter").value === "custom") {
-      return clampRangeToAvailableData({
-        start: normalizeMonthRange($("startDate").value, false),
-        end: normalizeMonthRange($("endDate").value, true),
-      });
+    const selectedYear = Number($("yearFilter").value.slice(3));
+    const year = Number.isInteger(selectedYear)
+      ? selectedYear
+      : financialYearStartYear(dateInput(new Date()));
+    if ($("periodFilter").value !== "custom") {
+      return financialYearRange(year);
     }
-    if ($("periodFilter").value === "year") {
-      return yearRange();
-    }
-    return {start: initialStart, end: initialEnd};
+    const bounds = customDateBounds;
+    const start = normalizeMonthRange($("startDate").value, false);
+    const end = normalizeMonthRange($("endDate").value, true);
+    return {
+      start: start < bounds.start ? bounds.start : start,
+      end: end > bounds.end ? bounds.end : end,
+    };
   }
 
   function setDashboardModule(module) {
+    if (module === "pharmacy" || module === "hospitals") {
+      if (activeDashboardModule === "pharmacy" || activeDashboardModule === "hospitals") {
+        moduleRangeStates[activeDashboardModule] = {
+          year: $("yearFilter").value,
+          period: $("periodFilter").value,
+          start: $("startDate").value,
+          end: $("endDate").value,
+        };
+      }
+      activeDashboardModule = module;
+      const saved = moduleRangeStates[module];
+      if (saved) {
+        $("yearFilter").value = saved.year;
+        $("periodFilter").value = saved.period;
+        $("startDate").value = saved.start;
+        $("endDate").value = saved.end;
+        updateDateControls();
+      } else if (module === "hospitals") {
+        $("periodFilter").value = "financial";
+        updateDateControls();
+      }
+    }
     const isHospitalModule = module === "hospitals";
     document.body.dataset.module = isHospitalModule ? "hospitals" : "pharmacy";
     document.querySelectorAll(".module-tab").forEach(button => {
@@ -1488,17 +1724,34 @@
       isHospitalModule ? "Hospital comparison date range" : "Pharmacy performance";
     $("filterEyebrow").textContent =
       isHospitalModule ? "ALL HOSPITALS · SAME DATES LAST YEAR" : "SAME DATES · YEAR-ON-YEAR";
+    if (module === "pharmacy" || module === "hospitals") {
+      render();
+    }
   }
 
   function updateDateControls() {
     const custom = $("periodFilter").value === "custom";
+    const year = Number($("yearFilter").value.slice(3));
+    const bounds = custom ? customDateBounds : financialYearRange(year);
+    const range = currentRange();
+    $("yearFilter").closest("label").classList.toggle("hidden", custom);
     $("startDateGroup").classList.toggle("hidden", !custom);
     $("endDateGroup").classList.toggle("hidden", !custom);
-    if (latestDataDate) {
-      const maxDate = monthGranularity ? latestDataDate.slice(0, 7) : latestDataDate;
-      $("startDate").max = maxDate;
-      $("endDate").max = maxDate;
+    const inputDate = value => monthGranularity ? value.slice(0, 7) : value;
+    if (!custom) {
+      const financialRange = financialYearRange(year);
+      $("startDate").value = inputDate(financialRange.start);
+      $("endDate").value = inputDate(financialRange.end);
+    } else if (range.start > range.end) {
+      $("startDate").value = inputDate(customDateBounds.start);
+      $("endDate").value = inputDate(customDateBounds.end);
     }
+    const minDate = inputDate(bounds.start);
+    const maxDate = inputDate(bounds.end);
+    $("startDate").min = minDate;
+    $("startDate").max = maxDate;
+    $("endDate").min = minDate;
+    $("endDate").max = maxDate;
   }
 
   function matchingSupplierTotals(start, end, hospital, pharmacy) {
@@ -1520,12 +1773,34 @@
     return [...totals.values()];
   }
 
+  function supplierKey(supplier) {
+    return String(supplier || "").trim().replace(/\s+/g, " ").toLocaleLowerCase("en-IN");
+  }
+
+  let supplierColors = new Map();
+
+  function setSupplierColors(rows) {
+    const keys = [...new Set(rows
+      .map(row => supplierKey(row.supplier))
+      .filter(Boolean))].sort((first, second) => first.localeCompare(second, "en-IN"));
+    supplierColors = new Map(keys.map((key, index) => {
+      const hue = (index * 360 / keys.length).toFixed(1);
+      const color = "hsl(" + hue + " 78% 28%)";
+      return [key, color];
+    }));
+  }
+
+  function supplierColor(supplier) {
+    return supplierColors.get(supplierKey(supplier)) || "#536878";
+  }
+
   function renderSupplierChart(container, supplierRows, mode) {
+    container.classList.toggle("supplier-chart-all", mode === "all");
     const totals = new Map();
     supplierRows.forEach(row => {
       const supplier = String(row.supplier || "").trim();
       if (!supplier || !Number.isFinite(Number(row.amount))) return;
-      const key = supplier.toLocaleLowerCase("en-IN");
+      const key = supplierKey(supplier);
       const total = totals.get(key) || {supplier, amount: 0};
       total.amount += Number(row.amount);
       totals.set(key, total);
@@ -1533,54 +1808,74 @@
     const sorted = [...totals.values()]
       .sort((first, second) =>
         second.amount - first.amount || first.supplier.localeCompare(second.supplier));
-    let visible = sorted;
-    if (mode === "top") visible = sorted.slice(0, 5);
-    else if (mode === "bottom") visible = sorted.slice(-5).reverse();
-    else if (mode === "ends") {
-      const top = sorted.slice(0, 5);
-      const topNames = new Set(top.map(row => row.supplier));
-      visible = top.concat(sorted.slice(-5).reverse().filter(row => !topNames.has(row.supplier)));
-    }
-    if (!visible.length) {
+    if (!sorted.length) {
       container.innerHTML = '<p class="empty-cell">No supplier purchase data for the selected filters.</p>';
       return;
     }
-    const maximum = Math.max(...visible.map(row => Math.abs(row.amount)), 1);
-    const highestCount = Math.min(5, sorted.length);
+    const highest = sorted.slice(0, 5);
+    const highestNames = new Set(highest.map(row => row.supplier));
+    const lowest = sorted.slice(-5).reverse()
+      .filter(row => !highestNames.has(row.supplier));
+    const groups = mode === "ends"
+      ? [
+          {title: "Highest purchase amounts", rows: highest, low: false},
+          {title: "Lowest purchase amounts", rows: lowest, low: true},
+        ].filter(group => group.rows.length)
+      : [{
+          title: mode === "all" ? "All " + sorted.length + " suppliers" :
+            mode === "bottom" ? "Lowest purchase amounts" : "Highest purchase amounts",
+          rows: mode === "all" ? sorted :
+            mode === "bottom" ? sorted.slice(-5).reverse() : highest,
+          low: mode === "bottom",
+        }];
     const fragment = document.createDocumentFragment();
-    visible.forEach((row, index) => {
-      if (index === 0 && mode !== "all") {
+    groups.forEach(group => {
+      const section = document.createElement("div");
+      section.className = "supplier-chart-group" +
+        (mode === "ends" ? " supplier-chart-pair" : " supplier-chart-group-all");
+      if (group.title) {
         const title = document.createElement("h4");
-        title.className = "supplier-group-label";
-        title.textContent = mode === "bottom" ? "Lowest purchase amounts" : "Highest purchase amounts";
-        fragment.appendChild(title);
-      } else if (mode === "ends" && sorted.length > 5 && index === highestCount) {
-        const title = document.createElement("h4");
-        title.className = "supplier-group-label supplier-group-low";
-        title.textContent = "Lowest purchase amounts";
-        fragment.appendChild(title);
+        title.className = "supplier-group-label" + (group.low ? " supplier-group-low" : "");
+        title.textContent = group.title;
+        section.appendChild(title);
       }
-      const item = document.createElement("div");
-      item.className = "supplier-bar-row";
-      item.setAttribute("aria-label", row.supplier + ": " + money(row.amount));
-      const name = document.createElement("span");
-      name.className = "supplier-bar-name";
-      name.title = row.supplier;
-      name.textContent = row.supplier;
-      const track = document.createElement("span");
-      track.className = "supplier-bar-track";
-      const bar = document.createElement("span");
-      bar.className = "supplier-bar" +
-        (mode === "bottom" || (mode === "ends" && index >= highestCount)
-          ? " supplier-bar-low"
-          : "");
-      bar.style.width = Math.max(row.amount ? 2 : 0, Math.abs(row.amount) / maximum * 100) + "%";
-      track.appendChild(bar);
-      const amount = document.createElement("strong");
-      amount.className = "supplier-bar-amount";
-      amount.textContent = money(row.amount);
-      item.append(name, track, amount);
-      fragment.appendChild(item);
+      const table = document.createElement("table");
+      table.className = "supplier-ranking-table";
+      table.setAttribute("aria-label", group.title);
+      const tableHead = table.createTHead();
+      tableHead.className = "supplier-ranking-visually-hidden";
+      const head = tableHead.insertRow();
+      ["Rank", "Supplier", "Purchase amount"].forEach(label => {
+        const cell = document.createElement("th");
+        cell.scope = "col";
+        cell.textContent = label;
+        head.appendChild(cell);
+      });
+      const body = table.createTBody();
+      group.rows.forEach((row, index) => {
+        const line = body.insertRow();
+        const values = [
+          String(index + 1),
+          row.supplier,
+          money(row.amount),
+        ];
+        values.forEach((value, column) => {
+          const cell = line.insertCell();
+          if (column === 1) {
+            const name = document.createElement("span");
+            name.className = "supplier-ranking-name";
+            name.style.color = supplierColor(row.supplier);
+            name.textContent = row.supplier;
+            cell.appendChild(name);
+          } else {
+            cell.textContent = value;
+          }
+          if (column === 0) cell.className = "supplier-ranking-number";
+          if (column === 2) cell.className = "supplier-ranking-value";
+        });
+      });
+      section.appendChild(table);
+      fragment.appendChild(section);
     });
     container.replaceChildren(fragment);
   }
@@ -1621,29 +1916,35 @@
     return totals;
   }
 
-  function appendHospitalComparisonCell(row, amount, available,
-    previousAmount, previousAvailable, options = {}) {
-    const cell = document.createElement("td");
-    if (options.pending) cell.className = "hospital-pending-cell";
+  function appendHospitalComparisonMetric(metric, hospital, index, amount,
+    available, previousAmount, previousAvailable, options = {}) {
+    const row = document.createElement("div");
+    row.className = "hospital-comparison-hospital-row";
+    const hospitalName = document.createElement("span");
+    hospitalName.className = "hospital-facility-title hospital-key-" + index;
+    hospitalName.textContent = hospital;
+    const data = document.createElement("div");
+    data.className = "hospital-comparison-hospital-data";
     const value = document.createElement("strong");
     value.className = "hospital-comparison-value";
     value.textContent = available ? money(amount) : (options.noData ? "No data" : "Unavailable");
     if (options.pending && available && amount > 0) {
       value.classList.add("pending-outstanding");
     }
-    cell.appendChild(value);
+    data.appendChild(value);
     if (available && previousAvailable && previousAmount !== 0) {
       const change = changeIndicator(amount, previousAmount, Boolean(options.lowerIsBetter));
       change.classList.add("hospital-comparison-change");
       change.append(document.createTextNode(" vs last year"));
-      cell.appendChild(change);
+      data.appendChild(change);
     } else {
       const note = document.createElement("span");
       note.className = "hospital-comparison-change-neutral";
       note.textContent = previousAvailable ? "No prior value" : "No prior data";
-      cell.appendChild(note);
+      data.appendChild(note);
     }
-    row.appendChild(cell);
+    row.append(hospitalName, data);
+    metric.appendChild(row);
   }
 
   function hasHospitalReportData(amount, rows) {
@@ -1655,18 +1956,26 @@
     const container = $("hospitalFacilitySummaries");
     const currentByHospital = aggregateFacilitiesByHospital(facilities);
     const previousByHospital = aggregateFacilitiesByHospital(comparisonFacilities);
-    const rows = reportData.hospitals.map((hospital, index) => {
+    const definitions = [
+      {label: "Sales revenue"},
+      {label: "Collection"},
+      {label: "Purchase value"},
+      {label: "Pending"},
+      {label: "Cash due"},
+      {label: "Credit due"},
+    ];
+    const cards = definitions.map(({label}) => {
+      const card = document.createElement("article");
+      card.className = "hospital-comparison-kpi";
+      const heading = document.createElement("h3");
+      heading.className = "hospital-comparison-kpi-label";
+      heading.textContent = label;
+      card.appendChild(heading);
+      return card;
+    });
+    reportData.hospitals.forEach((hospital, index) => {
       const current = currentByHospital.get(hospital);
       const previous = previousByHospital.get(hospital);
-      const row = document.createElement("tr");
-      const headingCell = document.createElement("th");
-      headingCell.scope = "row";
-      headingCell.className = "hospital-comparison-name";
-      const heading = document.createElement("span");
-      heading.className = "hospital-facility-title hospital-key-" + index;
-      heading.textContent = hospital;
-      headingCell.appendChild(heading);
-      row.appendChild(headingCell);
       const hasSales = current.sales_rows > 0;
       const hadSales = previous.sales_rows > 0;
       const cashAvailable = hasSales && current.cash_due_rows >= current.sales_rows;
@@ -1677,39 +1986,41 @@
         previous.credit_due_rows >= previous.sales_rows;
       const pendingAvailable = cashAvailable && creditAvailable;
       const previousPendingAvailable = previousCashAvailable && previousCreditAvailable;
-      appendHospitalComparisonCell(row, current.sales, hasSales,
+      appendHospitalComparisonMetric(cards[0], hospital, index,
+        current.sales, hasSales,
         previous.sales, hadSales, {prominent: true, noData: true});
-      appendHospitalComparisonCell(row, current.collection,
+      appendHospitalComparisonMetric(cards[1], hospital, index,
+        current.collection,
         hasHospitalReportData(current.collection, current.collection_rows),
         previous.collection,
         hasHospitalReportData(previous.collection, previous.collection_rows),
         {noData: true});
-      appendHospitalComparisonCell(row, current.purchase,
+      appendHospitalComparisonMetric(cards[2], hospital, index,
+        current.purchase,
         hasHospitalReportData(current.purchase, current.purchase_rows),
         previous.purchase,
         hasHospitalReportData(previous.purchase, previous.purchase_rows),
         {noData: true});
-      appendHospitalComparisonCell(row,
+      appendHospitalComparisonMetric(cards[3], hospital, index,
         current.cash_due + current.credit_due, pendingAvailable,
         previous.cash_due + previous.credit_due, previousPendingAvailable,
         {pending: true, noData: !hasSales,
           lowerIsBetter: true});
-      appendHospitalComparisonCell(row, current.cash_due, cashAvailable,
+      appendHospitalComparisonMetric(cards[4], hospital, index,
+        current.cash_due, cashAvailable,
         previous.cash_due, previousCashAvailable,
         {noData: !hasSales, lowerIsBetter: true});
-      appendHospitalComparisonCell(row, current.credit_due, creditAvailable,
+      appendHospitalComparisonMetric(cards[5], hospital, index,
+        current.credit_due, creditAvailable,
         previous.credit_due, previousCreditAvailable,
         {noData: !hasSales, lowerIsBetter: true});
-      return row;
     });
-    container.replaceChildren(...rows);
+    container.replaceChildren(...cards);
   }
 
   function pharmacyOptions() {
     const hospital = $("hospitalFilter").value;
-    const values = hospital === "all"
-      ? ["IPD", "OPD", "Pharmacy"]
-      : reportData.pharmacies[hospital] || [];
+    const values = reportData.pharmacies[hospital] || [];
     const select = $("pharmacyFilter");
     const previous = select.value;
     select.replaceChildren(new Option("All pharmacies", "all"));
@@ -1800,7 +2111,7 @@
     const isPending = type === "pending";
     const lowerIsBetter = isPending || type === "cash_due" ||
       type === "credit_due";
-    const metricClass = isPending ? " pending-metric" : "";
+    const metricClass = " metric-" + type + (isPending ? " pending-metric" : "");
     const pendingValueClass = isPending
       ? " " + (now.amount > 0 ? "pending-outstanding" : "pending-settled")
       : "";
@@ -1834,10 +2145,8 @@
     return '<article class="metric-card' + metricClass + '"><div class="metric-label">' + label +
       '</div><div class="metric-value' + pendingValueClass + '">' + money(now.amount) +
       '</div><div class="metric-compare">' +
-      'Same dates last year: ' + money(before.amount) +
-      '<br><span class="delta ' + trendClass + '">' + trendText + " " +
-      money(Math.abs(difference)) + percentText + " " +
-      (difference > 0 ? "higher" : difference < 0 ? "lower" : "unchanged") +
+      '<span class="delta ' + trendClass + '">Change: ' + trendText + " " +
+      money(Math.abs(difference)) + percentText +
       "</span></div></article>";
   }
 
@@ -2138,12 +2447,16 @@
       group.addEventListener("click", () => {
         if (!previousMonthRange) {
           previousMonthRange = {
+            financialYear: $("yearFilter").value,
             period: $("periodFilter").value,
             start: $("startDate").value,
             end: $("endDate").value,
           };
         }
         const [year, monthNumber] = month.split("-").map(Number);
+        $("yearFilter").value = financialYearValue(
+          financialYearStartYear(year + "-" + String(monthNumber).padStart(2, "0") + "-01"),
+        );
         $("periodFilter").value = "custom";
         if (monthGranularity) {
           $("startDate").value = month;
@@ -2173,7 +2486,7 @@
       [["current", currentAmount], ["previous", previousAmount]].forEach(([period, amount]) => {
         const bar = document.createElement("span");
         bar.className = "month-chart-bar " + period;
-        bar.style.height = Math.max(amount ? 4 : 0, amount / maximum * 100) + "%";
+        bar.style.height = Math.max(amount ? 4 : 0, amount / maximum * 72) + "%";
         bar.setAttribute("aria-hidden", "true");
         bars.appendChild(bar);
       });
@@ -2211,6 +2524,14 @@
     const totalBars = document.createElement("span");
     totalBars.className = "month-chart-bars";
     totalBars.setAttribute("aria-hidden", "true");
+    const totalMaximum = Math.max(currentTotal, previousTotal, 1);
+    [["current", currentTotal], ["previous", previousTotal]].forEach(([period, amount]) => {
+      const bar = document.createElement("span");
+      bar.className = "month-chart-bar " + period;
+      bar.style.height = (amount ? amount / totalMaximum * 100 : 0) + "%";
+      bar.setAttribute("aria-hidden", "true");
+      totalBars.appendChild(bar);
+    });
     const totalLabel = document.createElement("span");
     totalLabel.className = "month-chart-label";
     totalLabel.textContent = "Grand total";
@@ -2317,7 +2638,7 @@
       $("hospitalSupplierCharts").innerHTML =
         '<p class="empty-cell">Select a valid date range.</p>';
       $("hospitalFacilitySummaries").innerHTML =
-        '<tr><td colspan="7" class="hospital-summary-empty">Select a valid date range.</td></tr>';
+        '<p class="hospital-summary-empty">Select a valid date range.</p>';
       $("metricGrid").innerHTML =
         '<div class="metric-card loading-card">The start date must be on or before the end date.</div>';
       return;
@@ -2346,6 +2667,10 @@
       metricCard("Credit due", "credit_due", currentTotals, comparisonTotals),
       metricCard("Total pending amount", "pending", currentTotals, comparisonTotals),
     ].join("");
+    setSupplierColors([
+      ...supplierRows,
+      ...matchingSupplierTotals(range.start, range.end, "all", "all"),
+    ]);
     renderSupplierChart($("supplierChart"), supplierRows, $("supplierChartMode").value);
     const hospitalCurrent = summarize(matching(range.start, range.end, "all", "all"));
     const hospitalPrevious = summarize(
@@ -2363,12 +2688,9 @@
     renderHospitalSupplierCharts(range, $("hospitalSupplierChartMode").value);
   }
 
-  $("hospitalFilter").addEventListener("change", () => {
-    pharmacyOptions();
-    render();
-  });
   $("resetMonthFilter").addEventListener("click", () => {
     if (!previousMonthRange) return;
+    $("yearFilter").value = previousMonthRange.financialYear;
     $("periodFilter").value = previousMonthRange.period;
     $("startDate").value = previousMonthRange.start;
     $("endDate").value = previousMonthRange.end;
@@ -2377,8 +2699,13 @@
     updateDateControls();
     render();
   });
+  $("hospitalFilter").addEventListener("change", () => {
+    pharmacyOptions();
+    render();
+  });
   $("pharmacyFilter").addEventListener("change", render);
   $("supplierChartMode").addEventListener("change", render);
+  $("yearFilter").addEventListener("change", updateDateControls);
   $("periodFilter").addEventListener("change", updateDateControls);
   $("applyFilters").addEventListener("click", render);
   $("chartMetric").addEventListener("change", render);
@@ -2399,7 +2726,10 @@
   $("hospitalFilter").value = initialState.hospital;
   pharmacyOptions();
   $("pharmacyFilter").value = initialState.pharmacy;
-  $("periodFilter").value = initialState.period;
+  updateFinancialYearOptions();
+  $("yearFilter").value = initialState.financialYear ||
+    financialYearValue(financialYearStartYear(initialState.start));
+  $("periodFilter").value = initialState.period === "custom" ? "custom" : "financial";
   $("startDate").value = monthGranularity ? initialState.start.slice(0, 7) : initialState.start;
   $("endDate").value = monthGranularity ? initialState.end.slice(0, 7) : initialState.end;
   $("chartMetric").value = initialState.chartMetric;
@@ -2414,7 +2744,6 @@
 #previewButton { display: none !important; }
 html, body { max-width: 100%; overflow-x: hidden; }
 @media screen {
-  body.standalone-dashboard { width: 125%; zoom: .8; }
   .standalone-dashboard .topbar { padding-right: max(20px, calc((100% - 2000px) / 2)); padding-left: max(20px, calc((100% - 2000px) / 2)); }
   .standalone-dashboard .page { width: min(2000px, calc(100% - 40px)); }
 }
@@ -2423,7 +2752,6 @@ html, body { max-width: 100%; overflow-x: hidden; }
 .print-dashboard-button { position: fixed; right: 18px; bottom: 18px; z-index: 10; box-shadow: 0 3px 12px #1d3b5330; }
 @page { size: A4 landscape; margin: 6mm; }
 @media print {
-  body { width: 121.96%; zoom: .82; }
   .topbar { min-height: 42px; padding-top: 5px; padding-bottom: 5px; }
   .page { width: 100%; max-width: none; gap: 5px; }
   .panel { padding: 7px 9px; }
@@ -2537,18 +2865,6 @@ html, body { max-width: 100%; overflow-x: hidden; }
     }
   }
 
-  function updateFilterPharmacies() {
-    const hospital = byId("hospitalFilter").value;
-    const pharmacies = hospital === "all" ? ["IPD", "OPD", "Pharmacy"] : pharmacyOptions(hospital);
-    const select = byId("pharmacyFilter");
-    const selected = pharmacies.includes(select.value) ? select.value : "all";
-    addOptions(
-      select,
-      [["all", "All pharmacies"], ...pharmacies.map(pharmacy => [pharmacy, pharmacyLabel(pharmacy)])],
-      selected,
-    );
-  }
-
   function updateBatchHospital() {
     const pharmacies = pharmacyOptions(selectedHospital());
     const pharmacySelect = byId("batchPharmacy");
@@ -2569,14 +2885,35 @@ html, body { max-width: 100%; overflow-x: hidden; }
   function clearFilePreview() {
     filePreviews = [];
     byId("previewArea").classList.add("hidden");
-    showImportStatus("");
+    const files = [...byId("reportFile").files];
+    showImportStatus(
+      files.length
+        ? `${files.length} file${files.length === 1 ? "" : "s"} selected. ` +
+          "Click “Check selected files” to validate them, then choose “Store and import all”."
+        : ""
+    );
+  }
+
+  function updateFilterPharmacies() {
+    const hospital = byId("hospitalFilter").value;
+    const pharmacies = pharmacyOptions(hospital);
+    const select = byId("pharmacyFilter");
+    const selected = pharmacies.includes(select.value) ? select.value : "all";
+    addOptions(
+      select,
+      [["all", "All pharmacies"], ...pharmacies.map(pharmacy => [pharmacy, pharmacyLabel(pharmacy)])],
+      selected,
+    );
   }
 
   setDefaultDates();
+  byId("hospitalFilter").value = hospitals[0];
+  byId("pharmacyFilter").value = "all";
   setDashboardModule("pharmacy");
   updateDateControls();
   updateFilterPharmacies();
   updateBatchHospital();
+  byId("yearFilter").addEventListener("change", updateDateControls);
   byId("periodFilter").addEventListener("change", updateDateControls);
   byId("applyFilters").addEventListener("click", loadDashboard);
   byId("refreshButton").addEventListener("click", loadDashboard);
@@ -2611,9 +2948,11 @@ html, body { max-width: 100%; overflow-x: hidden; }
     loadDashboard();
   });
   byId("pharmacyFilter").addEventListener("change", loadDashboard);
+  byId("yearFilter").addEventListener("change", updateDateControls);
   byId("chartMetric").addEventListener("change", () => loadDashboard());
   byId("resetMonthFilter").addEventListener("click", () => {
     if (!previousMonthRange) return;
+    byId("yearFilter").value = previousMonthRange.financialYear;
     byId("periodFilter").value = previousMonthRange.period;
     byId("startDate").value = previousMonthRange.start;
     byId("endDate").value = previousMonthRange.end;

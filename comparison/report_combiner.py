@@ -11,6 +11,7 @@ from io import BytesIO, StringIO
 from pathlib import Path
 
 import pandas as pd
+from openpyxl import load_workbook
 
 
 OUTPUT_COLUMNS = [
@@ -140,6 +141,8 @@ def _read_raw_file(filename: str, file_bytes: bytes, suffix: str) -> pd.DataFram
         return pd.DataFrame()
 
     header_row = _header_row_index(raw)
+    if suffix == ".xlsx":
+        _restore_zero_padded_identifiers(raw, file_bytes, header_row)
     columns = _unique_headers(raw.iloc[header_row].tolist())
     frame = raw.iloc[header_row + 1 :].copy()
     frame.columns = columns
@@ -147,6 +150,53 @@ def _read_raw_file(filename: str, file_bytes: bytes, suffix: str) -> pd.DataFram
         lambda row: any(not _is_empty(value) for value in row), axis=1
     )
     return frame.loc[nonempty_rows].reset_index(drop=True)
+
+
+def _restore_zero_padded_identifiers(
+    raw: pd.DataFrame, file_bytes: bytes, header_row: int
+) -> None:
+    identifier_headers = {*_FILE_ID_HEADERS, *_UHID_HEADERS}
+    identifier_columns = []
+    for index, value in enumerate(raw.iloc[header_row].tolist()):
+        if _column_key(value) not in identifier_headers:
+            continue
+        if any(
+            isinstance(item, (int, float)) and not isinstance(item, bool)
+            for item in raw.iloc[header_row + 1 :, index]
+        ):
+            identifier_columns.append(index)
+    if not identifier_columns:
+        return
+
+    workbook = load_workbook(BytesIO(file_bytes), read_only=True, data_only=True)
+    try:
+        worksheet = workbook.worksheets[0]
+        for column_index in identifier_columns:
+            for row_index, (cell,) in enumerate(
+                worksheet.iter_rows(
+                    min_row=header_row + 2,
+                    min_col=column_index + 1,
+                    max_col=column_index + 1,
+                ),
+                start=header_row + 1,
+            ):
+                if row_index >= len(raw):
+                    break
+                value = cell.value
+                number_format = (cell.number_format or "").split(";", maxsplit=1)[0]
+                if (
+                    isinstance(value, (int, float))
+                    and not isinstance(value, bool)
+                    and math.isfinite(float(value))
+                    and float(value).is_integer()
+                    and value >= 0
+                    and re.fullmatch(r"0+", number_format)
+                ):
+                    raw.iat[row_index, column_index] = (
+                        f"{int(value):0{len(number_format)}d}"
+                    )
+    finally:
+        workbook.close()
 
 
 def combine_reports(
@@ -701,7 +751,10 @@ def _service_signature(record: dict[str, object]) -> tuple[object, ...]:
         "service_amount",
         "service_final_amount",
     )
-    return tuple(_signature_value(record[field]) for field in fields)
+    return (
+        record["service_date"].normalize(),
+        *(_signature_value(record[field]) for field in fields),
+    )
 
 
 def _signature_value(value: object):

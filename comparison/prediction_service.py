@@ -51,6 +51,10 @@ _METRICS = [
 ]
 
 
+def _today():
+    return pd.Timestamp.today().normalize()
+
+
 # --------------------------------------------------------------------------
 # Data preparation
 # --------------------------------------------------------------------------
@@ -612,6 +616,7 @@ def _build(frame, hospital, filters):
     month_number = _MONTHS.index(month_name) + 1 if mode == "Month" else None
 
     all_events = _events(frame)
+    all_events = all_events.loc[all_events["date"].dt.normalize() <= _today()]
     if all_events.empty:
         return {"hasData": False, "message": "No dated records found for this hospital."}
     data_start = all_events["date"].min().normalize()

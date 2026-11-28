@@ -406,35 +406,7 @@
 
   function renderServices(data) {
     const holder = $("#prediction-services");
-    holder.replaceChildren();
-    const card = el("article", "panel comparison-trend-table-card prediction-services-card");
-    card.append(el("h3", "", `Top OPD services — forecast for ${data.metrics[0].summary.nextLabel}`));
-    if (!data.services.length) {
-      card.append(el("p", "comparison-trend-note", "No OPD service records (other than consultation) in this selection."));
-      holder.append(card);
-      return;
-    }
-    const table = el("table", "comparison-trend-table prediction-table");
-    const head = el("thead");
-    const headRow = el("tr");
-    ["Service", "Last period", "Forecast", "Likely range", "Change"]
-      .forEach((text) => headRow.append(el("th", "", text)));
-    head.append(headRow);
-    const body = el("tbody");
-    data.services.forEach((row) => {
-      const change = row.previous ? (row.next - row.previous) / row.previous * 100 : null;
-      const tr = el("tr");
-      tr.append(el("th", "", row.name));
-      tr.append(el("td", "", number(row.previous)));
-      tr.append(el("td", "prediction-forecast-cell", number(row.next)));
-      tr.append(el("td", "", `${number(row.lower)} – ${number(row.upper)}`));
-      tr.append(el("td", `change ${change > 0 ? "increase" : change < 0 ? "decrease" : "neutral"}`,
-        changeText(change)));
-      body.append(tr);
-    });
-    table.append(head, body);
-    card.append(table);
-    holder.append(card);
+    holder?.replaceChildren();
   }
 
   /* --------------------------------------------------------------- chart */
