@@ -65,6 +65,8 @@
 .prediction-tooltip-target { color: #cbdbe4; }
 .prediction-breakdown-heading { flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 5px; }
 .prediction-breakdown-heading h2 { flex: 0 0 auto; font-size: 17px; }
+.prediction-entity-legend { margin: 0 2px 8px; }
+.prediction-entity-legend::before { content: "BAR DATE RANGES"; }
 .prediction-entity-measures { gap: 5px; }
 .prediction-entity-measures label { min-height: 32px; padding: 5px 9px; font-size: 11px; }
 .prediction-entity-tabs {

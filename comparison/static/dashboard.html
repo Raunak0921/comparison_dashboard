@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#102f49">
   <title>Vedansh Medicare Pvt Ltd · Executive Dashboard</title>
-  <link rel="stylesheet" href="/assets/dashboard.css?v=20261128-trend-width-over-two-v18">
-  <script src="/assets/dashboard.js?v=20261128-trend-width-over-two-v18" defer></script>
+  <link rel="stylesheet" href="/assets/dashboard.css?v=20261130-period-summary-endpoints-v19">
+  <script src="/assets/dashboard.js?v=20261130-period-summary-endpoints-v19" defer></script>
   <link rel="stylesheet" href="/assets/prediction.css?v=20261019-interactive-forecast-charts">
   <script src="/assets/prediction.js?v=20261019-opd-services-db-filter" defer></script>
 </head>
@@ -203,8 +203,8 @@
           <div class="target-progress-wrap">
             <div class="target-progress-stat target-progress-target">
               <span>Cumulative target</span>
-              <strong id="target-progress-target">₹0</strong>
-              <small id="target-progress-monthly">Monthly target: ₹0</small>
+              <strong id="target-progress-target">₹0 Cr</strong>
+              <small id="target-progress-monthly">Monthly target: ₹0 Cr</small>
             </div>
             <div
               class="target-progress-ring"
@@ -246,11 +246,11 @@
             <div class="target-progress-results">
               <div class="target-progress-stat target-progress-achieved">
                 <span>Achieved</span>
-                <strong id="target-progress-actual">₹0</strong>
+                <strong id="target-progress-actual">₹0 Cr</strong>
               </div>
               <div class="target-progress-stat target-progress-remaining">
                 <span id="target-progress-balance-label">Remaining target</span>
-                <strong id="target-progress-remaining">₹0</strong>
+                <strong id="target-progress-remaining">₹0 Cr</strong>
               </div>
             </div>
           </div>
@@ -320,12 +320,12 @@
               <h2 id="comparison-movers-title">Department comparison</h2>
             </div>
             <fieldset class="comparison-mover-measures" aria-label="Choose ranking metric">
-              <label><input type="radio" name="comparison-mover-metric" value="ipdRevenue" checked><span>IPD Revenue</span></label>
-              <label><input type="radio" name="comparison-mover-metric" value="totalRevenue"><span>Total Revenue</span></label>
-              <label><input type="radio" name="comparison-mover-metric" value="ipdDischarges"><span>IPD Discharges</span></label>
               <label><input type="radio" name="comparison-mover-metric" value="ipdAdmissions"><span>IPD Admissions</span></label>
+              <label><input type="radio" name="comparison-mover-metric" value="ipdDischarges"><span>IPD Discharges</span></label>
               <label><input type="radio" name="comparison-mover-metric" value="opdConsultations"><span>OPD Consultations</span></label>
               <label><input type="radio" name="comparison-mover-metric" value="opdServices"><span>OPD Services</span></label>
+              <label><input type="radio" name="comparison-mover-metric" value="totalRevenue"><span>Total Revenue</span></label>
+              <label><input type="radio" name="comparison-mover-metric" value="ipdRevenue" checked><span>IPD Revenue</span></label>
             </fieldset>
           </div>
           <div class="comparison-mover-tabs" role="tablist" aria-label="Rank movers by category">
@@ -415,6 +415,7 @@
           <button id="chart-full-view-close" class="button button-secondary" type="button" aria-label="Close full view">Close</button>
         </div>
         <div class="full-view-chart-scroll">
+          <div id="chart-full-view-series-legend" class="chart-full-view-series-legend" role="group" aria-label="Chart series" hidden></div>
           <div class="chart-wrap full-view-chart-wrap">
             <canvas id="chart-full-view-canvas"></canvas>
           </div>

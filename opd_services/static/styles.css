@@ -22,7 +22,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 
 .topbar { position: sticky; z-index: 5; top: 0; display: flex; min-height: 64px; align-items: center; gap: 20px; padding: 8px clamp(16px, 3vw, 42px); background: var(--navy); box-shadow: 0 3px 12px #102f4926; }
 .brand { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 10px; color: #fff; text-decoration: none; }
-.brand-mark { width: 38px; height: 38px; display: grid; place-items: center; border: 1px solid #ffffff3d; border-radius: 11px; color: #fff; background: #168f88; font-size: 19px; font-weight: 850; }
+.brand-mark { width: 38px; height: 38px; display: block; border: 1px solid #ffffff3d; border-radius: 11px; background: #fff; object-fit: contain; }
 .brand-copy { display: grid; gap: 1px; }
 .brand-kicker { color: #a9bfce; font-size: 9px; font-weight: 800; letter-spacing: .13em; }
 .brand-copy strong { font-size: 14px; font-weight: 750; }
@@ -30,14 +30,14 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .view-tab { min-height: 30px; padding: 6px 10px; border: 0; border-radius: 6px; color: #d3e0e7; background: transparent; font-size: 11px; font-weight: 700; text-decoration: none; white-space: nowrap; }
 .view-tab:hover { color: #fff; background: #ffffff15; }
 .view-tab.is-active { color: #117b76; background: #e8f5f3; }
+.topbar-actions { display: flex; flex: 0 0 auto; order: 3; align-items: center; gap: 8px; margin-left: auto; }
 .button { min-height: 34px; padding: 7px 12px; border: 1px solid transparent; border-radius: 8px; font-size: 11px; font-weight: 750; cursor: pointer; }
 .button:disabled { opacity: .6; cursor: wait; }
 .button-primary { border-color: #168f88; color: #fff; background: #168f88; }
 .button-primary:hover { background: #117a74; }
 .button-secondary { border-color: #d8e3e8; color: #23465d; background: #fff; }
 .button-secondary:hover { border-color: #168f88; color: #117a74; }
-.topbar > .button-secondary { color: #fff; border-color: #ffffff42; background: #ffffff12; }
-.topbar > .button-secondary { order: 3; }
+.topbar-actions .button-secondary { color: #fff; border-color: #ffffff42; background: #ffffff12; }
 
 .page { width: min(1580px, 100%); margin: 0 auto; padding: 18px clamp(16px, 2.4vw, 36px) 36px; }
 .page-heading { display: flex; align-items: end; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
@@ -124,7 +124,7 @@ h1 { margin-bottom: 3px; color: var(--navy); font-size: clamp(23px, 2.6vw, 31px)
 @media (max-width: 1050px) {
   .topbar { flex-wrap: wrap; }
   .data-range { order: 1; margin-left: auto; }
-  .topbar > .button-secondary { order: 2; margin-left: auto; }
+  .topbar-actions { order: 2; }
   .view-tabs { order: 3; margin-left: 0; }
   .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
@@ -132,10 +132,10 @@ h1 { margin-bottom: 3px; color: var(--navy); font-size: clamp(23px, 2.6vw, 31px)
   .topbar { gap: 8px; padding: 8px 12px; }
   .brand { margin-right: auto; }
   .data-range { flex: 1 1 auto; order: 2; margin-left: 0; padding-left: 0; border-left: 0; }
-  .topbar > .button-secondary { order: 3; margin-left: 0; }
+  .topbar-actions { order: 3; margin-left: 0; }
   .view-tabs { width: 100%; order: 4; overflow-x: auto; }
   .view-tab { flex: 0 0 auto; }
-  .topbar > .button-secondary { min-height: 30px; margin-left: 0; padding: 5px 8px; }
+  .topbar-actions .button { min-height: 30px; margin-left: 0; padding: 5px 8px; }
   .page { padding: 13px 12px 24px; }
   .page-heading { align-items: start; flex-direction: column; gap: 7px; }
   .filters-panel { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }

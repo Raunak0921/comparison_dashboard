@@ -22,6 +22,9 @@ finished. The password is stored locally as a salted hash in
 `dashboard_auth.db`, and login sessions expire when the server restarts or
 after eight hours. Keep the dashboard on this computer and do not expose it to
 the public internet.
+Financial amounts across the modules, forecasts, and exports are displayed in
+crores (Cr), with up to seven decimal places to preserve the full amount.
+Imported and stored amounts remain in rupees.
 The application creates `hospital_data.db` locally the first time it starts.
 It also creates `pharmacy.db` beside the application on first start. Set
 `HOSPITAL_DB_PATH` or `PHARMACY_DB_PATH` to move either module's database;
@@ -84,6 +87,18 @@ and Discharge reports for IPD and the Service report for OPD, then imports
 that hospital's complete report batch into its own dashboard dataset. Each
 hospital uses its own credentials and output folder. Put both credential
 pairs in the `.env` file next to `website_data_scraper.py`:
+
+The currently registered task invokes
+`C:\Users\ASUS\Downloads\website_data_scraper.py`; keep that copy in sync with
+the repository version.
+
+Set `SCRAPER_DAYS_BACK=0` to scrape only the current date; the default remains
+31 days. For NIMMS Admission, the scraper clears any Select All state and
+verifies the selected visit-type checkboxes before export. It also records a
+header-only report when a successful search returns no data, so a complete
+daily batch can still be imported without adding report rows. Set
+`SCRAPER_EXPORT_ATTEMPTS=1` to avoid retrying an export during a cautious
+one-pass run.
 
 ```text
 SITE_USERNAME=...

@@ -397,12 +397,7 @@ def _entity_rows(events, column, metric, bucket_col, hist_xs, next_x, prev_x,
 # Plain-language summary of what the forecast charts show
 # --------------------------------------------------------------------------
 def _money(value):
-    value = float(value)
-    if abs(value) >= 1e7:
-        return f"₹{value / 1e7:.2f} Cr"
-    if abs(value) >= 1e5:
-        return f"₹{value / 1e5:.2f} L"
-    return f"₹{value:,.0f}"
+    return backend.format_money_cr(value)
 
 
 def _signed(pct):
@@ -545,7 +540,7 @@ def _summary(horizon, unit, metrics, service_rows, confidence, points, accuracy=
 
     if confidence != "good":
         basis = (
-            f"on the latest months this method was off by about {accuracy * 100:.0f}% on average"
+            f"recent backtesting WAPE was about {accuracy * 100:.0f}%"
             if accuracy is not None else f"only {points} data points are available"
         )
         add("neutral", "How reliable is this",

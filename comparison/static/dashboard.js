@@ -23,6 +23,11 @@ const comparisonSeriesColor = (index) => {
   const colors = ["#315a78", "#b17a3e", "#168f88"];
   return colors[index] || `hsl(${(index * 137.508 + 24) % 360} 58% 47%)`;
 };
+function comparisonChangeColor(firstValue, lastValue, firstIndex, lastIndex) {
+  if (lastValue > firstValue) return comparisonSeriesColor(lastIndex);
+  if (lastValue < firstValue) return comparisonSeriesColor(firstIndex);
+  return COLORS.muted;
+}
 const DASHBOARD_CATEGORY_MAX_ROWS = 15;
 const DASHBOARD_CATEGORY_ROW_HEIGHT = 28;
 const $ = (selector) => document.querySelector(selector);
@@ -44,24 +49,25 @@ const state = {
 };
 
 function money(value) {
-  const amount = Number(value || 0);
-  return `₹${Math.round(amount).toLocaleString("en-IN")}`;
+  const amountInCrores = Number(value || 0) / 10000000;
+  return `₹${amountInCrores.toLocaleString("en-IN", {
+    maximumFractionDigits: 7,
+  })} Cr`;
 }
 
 function compactMoney(value) {
-  const amount = Number(value || 0);
-  if (Math.abs(amount) >= 10000000) return `₹${(amount / 10000000).toFixed(1)}Cr`;
-  if (Math.abs(amount) >= 100000) return `₹${(amount / 100000).toFixed(1)}L`;
-  if (Math.abs(amount) >= 1000) return `₹${(amount / 1000).toFixed(0)}k`;
-  return `₹${amount.toFixed(0)}`;
+  return money(value);
+}
+
+function moneyAxis(value) {
+  const amountInCrores = Number(value || 0) / 10000000;
+  return `₹${amountInCrores.toLocaleString("en-IN", {
+    maximumFractionDigits: Math.abs(amountInCrores) >= 1 ? 2 : 7,
+  })} Cr`;
 }
 
 function targetMoney(value) {
-  const amount = Number(value || 0);
-  if (Math.abs(amount) >= 10000000) {
-    return `₹${(amount / 10000000).toFixed(2)}Cr`;
-  }
-  return compactMoney(amount);
+  return money(value);
 }
 
 function number(value) {
@@ -1065,10 +1071,7 @@ function renderKpis(kpis = {}) {
       : "—";
   const exactMoney = (value) =>
     typeof value === "number" && Number.isFinite(value)
-      ? `₹${value.toLocaleString("en-IN", {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      })}`
+      ? money(value)
       : "—";
   const descriptors = [
     ["Admissions", showNumber(kpis.admissions, { maximumFractionDigits: 0 }), COLORS.teal, kpis.admissions],
@@ -1164,7 +1167,7 @@ function legacyInsightItems(insights, charts, kpis) {
     },
     {
       icon: "💳",
-      label: "Payment still pending",
+      label: "Credit due pending",
       value: `${money(pending)}${panelBilling ? ` (${insightShare(pending, panelBilling)} of IPD billing)` : ""}`,
     },
     { icon: "🧾", label: "OPD gross amount", value: money(kpis.opd_gross_amount) },
@@ -1287,6 +1290,7 @@ function drawDashboardCharts(charts) {
   });
   drawBars($("#revenue-chart"), charts.revenueTrend, {
     color: COLORS.teal, formatter: compactMoney, mode: "line",
+    axisFormatter: moneyAxis,
     showValueLabels: false,
     showValueLabelsInFullView: true,
     showPercentLabels: false,
@@ -1305,7 +1309,8 @@ function drawDashboardCharts(charts) {
   });
   drawBars($("#opd-trend-chart"), charts.opdDaily, {
     color: COLORS.teal, mode: "line",
-    showAllValueLabels: true,
+    showValueLabels: false,
+    showValueLabelsInFullView: true,
     showPercentLabels: false,
     showAverage: true,
     total: totals.opdDaily,
@@ -1386,7 +1391,13 @@ function drawPanelPerformanceChart(panels) {
     { key: "revenue", label: "Revenue", color: COLORS.teal, formatter: compactMoney },
     { key: "collection", label: "Collection", color: COLORS.blue, formatter: compactMoney },
     { key: "pending", label: "Pending", color: COLORS.orange, formatter: compactMoney },
-  ], totals, { showPercent: false, showAllValueLabels: true });
+  ], totals, {
+    showPercent: false,
+    showValueLabels: false,
+    showValueLabelsInFullView: true,
+    axisFormatter: moneyAxis,
+    totalLabel: "Total",
+  });
 }
 
 function renderChartTotal(element, items) {
@@ -1589,24 +1600,35 @@ function drawBars(canvas, rows, options = {}) {
     );
     return;
   }
+  const values = rows.map((row) => Number(row.value || 0));
+  const max = Math.max(...values, 1);
+  const axisFormatter = options.axisFormatter || options.formatter || number;
+  ctx.font = "11px Segoe UI, Arial";
+  const axisLabelWidth = Math.max(...[0, 1, 2, 3].map((tick) =>
+    ctx.measureText(axisFormatter(max * tick / 3)).width,
+  ));
   const margin = {
     top: options.showAllValueLabels ? 62 : 34,
     right: 15,
     bottom: 38,
-    left: 50,
+    left: Math.max(50, Math.ceil(axisLabelWidth) + 8),
   };
   const chartWidth = width - margin.left - margin.right;
   const chartHeight = height - margin.top - margin.bottom;
-  const values = rows.map((row) => Number(row.value || 0));
-  const max = Math.max(...values, 1);
   const chartTotal = Number(options.total?.value)
     || values.reduce((sum, value) => sum + value, 0);
   const step = chartWidth / rows.length;
   const labelPlan = chartLabelPlan(rows, chartWidth);
-  const valueInterval = options.showAllValueLabels ? 1 : labelPlan.valueInterval;
+  const formatter = options.formatter || number;
+  const valueLabelWidth = Math.max(
+    ...values.map((value) => ctx.measureText(formatter(value)).width),
+  );
+  const valueInterval = Math.max(
+    options.showAllValueLabels ? 1 : labelPlan.valueInterval,
+    Math.ceil((valueLabelWidth + 8) / step),
+  );
   const barWidth = Math.min(34, step * .62);
   const hitboxes = [];
-  ctx.font = "11px Segoe UI, Arial";
   ctx.textBaseline = "middle";
   for (let tick = 0; tick <= 3; tick += 1) {
     const y = margin.top + chartHeight - (chartHeight * tick / 3);
@@ -1615,7 +1637,7 @@ function drawBars(canvas, rows, options = {}) {
     ctx.beginPath(); ctx.moveTo(margin.left, y); ctx.lineTo(width - margin.right, y); ctx.stroke();
     ctx.fillStyle = COLORS.muted;
     ctx.textAlign = "right";
-    ctx.fillText((options.formatter || number)(max * tick / 3), margin.left - 7, y);
+    ctx.fillText(axisFormatter(max * tick / 3), margin.left - 7, y);
   }
   rows.forEach((row, index) => {
     const value = Number(row.value || 0);
@@ -1829,6 +1851,7 @@ function drawGroupedBars(canvas, rows, series, totals = {}, options = {}) {
   registerChartFullView(canvas, {
     rows: rows || [],
     horizontal: false,
+    series,
     draw(target, fullRows) {
       const fullOptions = { ...options };
       delete fullOptions.showValueLabelsInFullView;
@@ -1852,15 +1875,26 @@ function drawGroupedBars(canvas, rows, series, totals = {}, options = {}) {
     );
     return;
   }
+  const max = Math.max(
+    ...rows.flatMap((row) => series.map((item) => Number(row[item.key] || 0))),
+    1,
+  );
+  const axisFormatter = options.axisFormatter
+    || series[0].axisFormatter
+    || series[0].formatter
+    || number;
+  ctx.font = "10px Segoe UI, Arial";
+  const axisLabelWidth = Math.max(...[0, 1, 2, 3].map((tick) =>
+    ctx.measureText(axisFormatter(max * tick / 3)).width,
+  ));
   const margin = {
     top: Math.max(options.topMargin || 0, 34 + (series.length - 1) * 22),
     right: 12,
     bottom: 37,
-    left: 43,
+    left: Math.max(43, Math.ceil(axisLabelWidth) + 8),
   };
   const chartWidth = width - margin.left - margin.right;
   const chartHeight = height - margin.top - margin.bottom;
-  const max = Math.max(...rows.flatMap((row) => series.map((item) => Number(row[item.key] || 0))), 1);
   const seriesTotals = Object.fromEntries(series.map((item) => [
     item.key,
     Number(totals[item.key]) || rows.reduce(
@@ -1869,12 +1903,20 @@ function drawGroupedBars(canvas, rows, series, totals = {}, options = {}) {
   ]));
   const step = chartWidth / rows.length;
   const labelPlan = chartLabelPlan(rows, chartWidth);
-  const valueInterval = options.showAllValueLabels ? 1 : labelPlan.valueInterval;
+  const valueLabelWidth = Math.max(
+    ...rows.flatMap((row) => series.map((item) =>
+      ctx.measureText((item.formatter || number)(Number(row[item.key]) || 0)).width,
+    )),
+  );
+  const valueInterval = Math.max(
+    options.showAllValueLabels ? 1 : labelPlan.valueInterval,
+    Math.ceil((valueLabelWidth + 8) / step),
+  );
   const widthEach = Math.min(19, step * .29);
   const hitboxes = [];
   ctx.font = "10px Segoe UI, Arial";
   ctx.textBaseline = "middle";
-  const tickFormatter = series[0].formatter || number;
+  const tickFormatter = axisFormatter;
   for (let tick = 0; tick <= 3; tick += 1) {
     const y = margin.top + chartHeight - chartHeight * tick / 3;
     ctx.strokeStyle = COLORS.grid;
@@ -1903,7 +1945,10 @@ function drawGroupedBars(canvas, rows, series, totals = {}, options = {}) {
             ctx,
             (item.formatter || number)(value),
             x + widthEach / 2,
-            y - 4 - (options.showAllValueLabels ? seriesIndex * 12 : 0),
+            options.showAllValueLabels
+              ? margin.top - 8 - (series.length - seriesIndex - 1) * 16
+              : y - 4,
+            item.color || COLORS.navy,
           );
         } else {
           drawValueAndPercent(
@@ -1955,7 +2000,7 @@ function groupedChartTotalItems(series, totals, rows, options) {
     };
   });
   const items = seriesTotals.map((item) => ({
-    label: `Grand total · ${item.label}`,
+    label: `${options.totalLabel || "Grand total"} · ${item.label}`,
     value: item.value,
     formatter: item.formatter,
   }));
@@ -2069,6 +2114,7 @@ function prepareChartFullView(title, description, returnFocus) {
   const dialog = $("#chart-full-view-dialog");
   const canvas = $("#chart-full-view-canvas");
   const chartWrap = canvas.parentElement;
+  const seriesLegend = $("#chart-full-view-series-legend");
   const comparisonChart = $("#comparison-chart-full-view");
   const comparisonLegend = $("#comparison-chart-full-view-legend");
   const total = $("#chart-full-view-total");
@@ -2082,6 +2128,8 @@ function prepareChartFullView(title, description, returnFocus) {
     comparisonChart.replaceChildren();
     comparisonChart.removeAttribute("style");
     comparisonChart.className = "";
+    seriesLegend.hidden = true;
+    seriesLegend.replaceChildren();
     comparisonLegend.hidden = true;
     comparisonLegend.replaceChildren();
     total.replaceChildren();
@@ -2105,11 +2153,26 @@ function openChartFullView(sourceCanvas, returnFocus) {
     + (isCategoryChart ? ", including categories grouped under “Others” in the dashboard view." : ".");
   const canvas = $("#chart-full-view-canvas");
   const chartWrap = canvas.parentElement;
+  const seriesLegend = $("#chart-full-view-series-legend");
   const comparisonChart = $("#comparison-chart-full-view");
   const comparisonLegend = $("#comparison-chart-full-view-legend");
   const total = $("#chart-full-view-total");
+  prepareChartFullView(title, description, returnFocus);
   comparisonChart.hidden = true;
   comparisonChart.replaceChildren();
+  seriesLegend.replaceChildren();
+  (config.series || []).forEach((item) => {
+    const entry = document.createElement("span");
+    entry.className = "chart-full-view-series-item";
+    const swatch = document.createElement("i");
+    swatch.className = "chart-full-view-series-swatch";
+    swatch.style.backgroundColor = item.color || COLORS.navy;
+    const label = document.createElement("span");
+    label.textContent = item.label || item.key;
+    entry.append(swatch, label);
+    seriesLegend.append(entry);
+  });
+  seriesLegend.hidden = !config.series?.length;
   comparisonLegend.hidden = true;
   comparisonLegend.replaceChildren();
   chartWrap.hidden = false;
@@ -2118,7 +2181,6 @@ function openChartFullView(sourceCanvas, returnFocus) {
   canvas.setAttribute("aria-label", `${title} full view`);
   total.hidden = false;
   total.replaceChildren();
-  prepareChartFullView(title, description, returnFocus);
   dialog.showModal();
   requestAnimationFrame(() => {
     if (!dialog.open) return;
@@ -2143,6 +2205,7 @@ function openComparisonChartFullView(source, returnFocus) {
     : `Showing all ${rows.length} categories across the comparison periods.`;
   const dialog = prepareChartFullView(title, description, returnFocus);
   const chartWrap = $("#chart-full-view-canvas").parentElement;
+  const seriesLegend = $("#chart-full-view-series-legend");
   const chart = $("#comparison-chart-full-view");
   const legend = $("#comparison-chart-full-view-legend");
   const scroll = $(".full-view-chart-scroll");
@@ -2151,6 +2214,8 @@ function openComparisonChartFullView(source, returnFocus) {
   chart.hidden = false;
   chart.replaceChildren();
   chart.removeAttribute("style");
+  seriesLegend.hidden = true;
+  seriesLegend.replaceChildren();
   chart.className = config.type === "donut"
     ? "comparison-full-view-donut"
     : "comparison-column-chart comparison-full-view-chart";
@@ -2171,7 +2236,7 @@ function openComparisonChartFullView(source, returnFocus) {
     legend.replaceChildren(
       ...[...sourceLegend.children].map((item) => item.cloneNode(true)),
     );
-    chart.style.width = `${Math.max(scroll.clientWidth, rows.length * 82)}px`;
+    chart.style.width = `${Math.max(scroll.clientWidth, rows.length * 130)}px`;
     chart.style.height = `${scroll.clientHeight}px`;
     renderComparisonColumnChart(
       chart, rows, config.series, config.formatter, total, config.totals,
@@ -2934,8 +2999,16 @@ function renderComparisonKpis(data) {
     if (metric.change) {
       const change = document.createElement("span");
       change.className = "comparison-change";
-      if (typeof metric.changeValue === "number" && metric.changeValue < 0) change.classList.add("negative");
       if (metric.change === "N/A") change.classList.add("neutral");
+      const lastMetricIndex = metricValues.length - 1;
+      change.style.color = typeof metric.changeValue === "number"
+        ? comparisonChangeColor(
+          metricValues[0],
+          metricValues[lastMetricIndex],
+          0,
+          lastMetricIndex,
+        )
+        : COLORS.muted;
       change.textContent = metric.change;
       card.append(change);
     }
@@ -3054,10 +3127,7 @@ const metric = state.comparisonMoverMetric;
 
     const formatMetric = (value) => {
       if (!isCurrency) return number(value);
-      const scaledValue = Number(value || 0) / 100000;
-      return `₹${new Intl.NumberFormat("en-IN", {
-        maximumFractionDigits: 2,
-      }).format(scaledValue)}L`;
+      return money(value);
     };
     const formatActualMetric = (value) => isCurrency ? money(value) : number(value);
     const formatActualChange = (value) => {
@@ -3129,6 +3199,12 @@ const metric = state.comparisonMoverMetric;
       change.className = `mover-change ${
         row.change > 0 ? "increase" : row.change < 0 ? "decrease" : "neutral"
       }`;
+      change.style.color = comparisonChangeColor(
+        row.first,
+        row.second,
+        showAllPeriods ? firstIndex : 0,
+        showAllPeriods ? lastIndex : 1,
+      );
       change.textContent = formatChange(row.change, row.first);
       change.title = formatActualChange(row.change);
       tr.append(change);
@@ -3155,6 +3231,12 @@ const metric = state.comparisonMoverMetric;
     totalChange.className = `mover-change ${
       totalDiff > 0 ? "increase" : totalDiff < 0 ? "decrease" : "neutral"
     }`;
+    totalChange.style.color = comparisonChangeColor(
+      totals[firstIndex],
+      totals[lastIndex],
+      showAllPeriods ? firstIndex : 0,
+      showAllPeriods ? lastIndex : 1,
+    );
     totalChange.textContent = formatChange(totalDiff, totals[firstIndex]);
     totalChange.title = formatActualChange(totalDiff);
     totalRow.append(totalChange);
@@ -3329,9 +3411,12 @@ function renderComparisonColumnChart(
   });
   container.replaceChildren();
   const compact = container.classList.contains("comparison-compact-chart");
+  const fullView = container.classList.contains("comparison-full-view-chart");
   container.style.paddingTop = compact
     ? `${20 + Math.max(0, series.length - 1) * 14}px`
-    : `${36 + Math.max(0, series.length - 1) * 30}px`;
+    : fullView
+      ? "8px"
+      : `${36 + Math.max(0, series.length - 1) * 30}px`;
   const rowCount = Array.isArray(rows) ? rows.length : 0;
   container.style.gridTemplateColumns = `repeat(${Math.max(rowCount, 1)}, minmax(0, 1fr))`;
   container.dataset.seriesCount = String(series.length);
@@ -3362,6 +3447,8 @@ function renderComparisonColumnChart(
     const group = document.createElement("div");
     group.className = "comparison-column-group";
     makeComparisonCategoryInteractive(group, row, series, valueKind, seriesTotals);
+    const valueLabels = fullView ? document.createElement("div") : null;
+    if (valueLabels) valueLabels.className = "comparison-full-view-values";
     const plot = document.createElement("div");
     plot.className = "comparison-column-plot";
     series.forEach((item, seriesIndex) => {
@@ -3370,28 +3457,36 @@ function renderComparisonColumnChart(
       const bar = document.createElement("span");
       bar.className = `comparison-column-bar${item.key === "first" ? "" : ` ${item.key}`}`;
       bar.style.backgroundColor = item.color;
-      bar.style.height = `${value / maximum * 78}%`;
+      bar.style.height = `${Math.sqrt(value / maximum) * 78}%`;
       bar.setAttribute("aria-label", `${item.label}: ${formatter(value)}, ${percentLabel(percentage)} of total`);
       const amount = document.createElement("span");
-      amount.className = "comparison-column-value";
+      amount.className = fullView
+        ? `comparison-full-view-value${seriesIndex === 1 ? " second" : seriesIndex === 2 ? " third" : ""}`
+        : "comparison-column-value";
       const share = document.createElement("span");
-      share.className = `comparison-chart-percent ${seriesIndex ? comparisonShareChange(row, series, seriesTotals, seriesIndex) : ""}`;
+      share.className = "comparison-chart-percent";
+      share.style.color = comparisonSeriesColor(seriesIndex);
       share.textContent = percentLabel(percentage);
       const formattedAmount = document.createElement("span");
       formattedAmount.className = "comparison-chart-amount";
       formattedAmount.textContent = formatter(value);
       amount.append(formattedAmount, share);
-      amount.style.top = compact
-        ? `${-18 - seriesIndex * 14}px`
-        : `${-31 - seriesIndex * 30}px`;
       amount.title = `${formatter(value)} · ${percentLabel(percentage)} of total`;
-      bar.append(amount);
+      if (fullView) {
+        valueLabels.append(amount);
+      } else {
+        amount.style.top = compact
+          ? `${-18 - seriesIndex * 14}px`
+          : `${-31 - seriesIndex * 30}px`;
+        bar.append(amount);
+      }
       plot.append(bar);
     });
     const label = document.createElement("strong");
     label.className = "comparison-column-label";
     label.textContent = row.shortLabel || row.label || "Unknown";
     label.title = row.label || "Unknown";
+    if (valueLabels) group.append(valueLabels);
     group.append(plot, label);
     container.append(group);
   });
@@ -3456,7 +3551,8 @@ function renderComparisonHorizontalChart(
       formattedAmount.className = "comparison-chart-amount";
       formattedAmount.textContent = formatter(value);
       const share = document.createElement("span");
-      share.className = `comparison-chart-percent ${seriesIndex ? comparisonShareChange(row, series, seriesTotals, seriesIndex) : ""}`;
+      share.className = "comparison-chart-percent";
+      share.style.color = comparisonSeriesColor(seriesIndex);
       share.textContent = percentLabel(percentage);
       amount.append(formattedAmount, share);
       line.append(track, amount);
@@ -3581,6 +3677,12 @@ function renderComparisonTrendTables(data) {
       });
       const td = document.createElement("td");
       td.className = `change ${tone(values[0], values[lastIndex])}`;
+      td.style.color = comparisonChangeColor(
+        values[0],
+        values[lastIndex],
+        0,
+        lastIndex,
+      );
       td.textContent = changeText(values[0], values[lastIndex], format);
       tr.append(td);
       parent.append(tr);
@@ -3905,11 +4007,13 @@ function renderComparisonInsights(data) {
     return;
   }
 
-  const firstIndex = 0;
-  const lastIndex = labels.length - 1;
+  const firstSummaryIndex = 0;
+  const lastSummaryIndex = 1;
+  const firstPeriodIndex = 0;
+  const lastPeriodIndex = Math.max(labels.length - 1, 0);
   const pair = (key) => summary[key] || [];
-  const first = (key) => Number(pair(key)[firstIndex] || 0);
-  const last = (key) => Number(pair(key)[lastIndex] || 0);
+  const first = (key) => Number(pair(key)[firstSummaryIndex] || 0);
+  const last = (key) => Number(pair(key)[lastSummaryIndex] || 0);
   const amountChange = (before, after) => {
     const difference = after - before;
     return `${difference > 0 ? "+" : difference < 0 ? "−" : ""}${compactMoney(Math.abs(difference))}`;
@@ -3920,7 +4024,7 @@ function renderComparisonInsights(data) {
     return `${difference > 0 ? "+" : ""}${difference.toFixed(1)}%`;
   };
   const comparisonText = (key) =>
-    `${compactMoney(first(key))} in ${labels[firstIndex]} vs ${compactMoney(last(key))} in ${labels[lastIndex]}`;
+    `${compactMoney(first(key))} in ${labels[firstPeriodIndex]} vs ${compactMoney(last(key))} in ${labels[lastPeriodIndex]}`;
   const add = (text, tone = "") => {
     const item = document.createElement("li");
     item.textContent = text;
@@ -3931,14 +4035,14 @@ function renderComparisonInsights(data) {
   const revenuePerDay = pair("totalRevenue").map((value, index) =>
     Number(value || 0) / Math.max(1, Number(pair("periodDays")[index] || 0)),
   );
-  const firstDaily = revenuePerDay[firstIndex] || 0;
-  const lastDaily = revenuePerDay[lastIndex] || 0;
+  const firstDaily = revenuePerDay[firstSummaryIndex] || 0;
+  const lastDaily = revenuePerDay[lastSummaryIndex] || 0;
   add(
     `Total revenue was ${comparisonText("totalRevenue")} `
       + `(${percentChange(first("totalRevenue"), last("totalRevenue"))}). `
       + `Per day that is ${compactMoney(firstDaily)} vs ${compactMoney(lastDaily)} `
       + `(${percentChange(firstDaily, lastDaily)}); the ranges are `
-      + `${number(pair("periodDays")[firstIndex])} and ${number(pair("periodDays")[lastIndex])} days long.`,
+      + `${number(pair("periodDays")[firstSummaryIndex])} and ${number(pair("periodDays")[lastSummaryIndex])} days long.`,
   );
 
   const dischargeChange = Number(summary.ipdDischargeEffect || 0);
@@ -3982,9 +4086,10 @@ function renderComparisonInsights(data) {
   });
 
   add(
-    `Credit due is ${comparisonText("creditDue")} `
+    `Cash due is ${comparisonText("cashDue")}; credit due is `
+      + `${comparisonText("creditDue")} `
       + `(${percentChange(first("creditDue"), last("creditDue"))}); `
-      + `the collected share of IPD billing was `
+      + `the estimated collected share of IPD billing after recorded dues was `
       + `${first("collectionRate").toFixed(1)}% vs ${last("collectionRate").toFixed(1)}%.`,
   );
 }

@@ -339,6 +339,20 @@
     });
     heading.append(measures);
 
+    const legend = el("div", "comparison-chart-legend prediction-entity-legend");
+    legend.setAttribute("role", "group");
+    legend.setAttribute("aria-label", `${lastLabel} and ${nextLabel} bar colors`);
+    [
+      [lastLabel, ""],
+      [nextLabel, "second"],
+    ].forEach(([label, color]) => {
+      const item = el("span", "comparison-chart-legend-item");
+      const dot = el("i", `comparison-chart-legend-dot${color ? ` ${color}` : ""}`);
+      dot.setAttribute("aria-hidden", "true");
+      item.append(dot, el("span", "", label));
+      legend.append(item);
+    });
+
     const tabs = el("div", "comparison-mover-tabs prediction-entity-tabs");
     tabs.setAttribute("role", "tablist");
     ENTITY_DIMENSIONS.forEach(([dimension, label]) => {
@@ -372,6 +386,7 @@
       [{ key: "first", label: lastLabel }, { key: "second", label: nextLabel }],
       currency ? compactMoney : number, null, null, currency ? "currency" : "count",
     );
+    holder.insertBefore(legend, tabs);
   }
 
   function renderTables(data) {

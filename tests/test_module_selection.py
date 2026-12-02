@@ -168,9 +168,19 @@ class ModuleSelectionRouteTests(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertTrue(body)
                 if path == "/pharmacy/app.js":
-                    self.assertIn('fetch("/pharmacy/styles.css")', body)
+                    self.assertIn('["/pharmacy/styles.css", "/styles.css"]', body)
+                    self.assertIn('["/pharmacy-api/export-data", "/api/export-data"]', body)
+                    self.assertIn('fetchFirstAvailable(["/assets/vedansh-logo.png"])', body)
+                    self.assertNotIn("daily: monthly.map", body)
                 if path == "/opd-services/app.js":
                     self.assertIn("/api/opd-services", body)
+                    self.assertIn("buildOfflineData", body)
+                    self.assertIn("missing filter data", body)
+                    self.assertIn("/api/export.csv?", body)
+                    self.assertIn("fetchOfflineRecords", body)
+                    self.assertIn("data.offlineRecords = await fetchOfflineRecords", body)
+                    self.assertIn("parseCsv", body)
+                    self.assertIn('row.Type || "").trim().toLowerCase() !== "opd"', body)
 
     def test_pharmacy_server_serves_its_assets_from_its_package(self):
         httpd = ThreadingHTTPServer(
@@ -287,7 +297,11 @@ class ModuleSelectionRouteTests(unittest.TestCase):
                 self.assertEqual(status, 303)
                 self.assertEqual(headers.get("Location"), "/?login=required")
 
-        for path in ("/api/dashboard", "/pharmacy-api/summary", "/api/opd-services"):
+        for path in (
+            "/api/dashboard",
+            "/pharmacy-api/summary",
+            "/api/opd-services",
+        ):
             with self.subTest(path=path):
                 status, _, body = self.request(path)
                 self.assertEqual(status, 401)
@@ -329,6 +343,11 @@ class ModuleSelectionRouteTests(unittest.TestCase):
                 elif path == "/opd-services/":
                     self.assertIn("OPD Services", page)
                     self.assertIn("/opd-services/app.js", page)
+                    self.assertIn(
+                        'src="/opd-services/app.js?v=offline-filters-3" defer',
+                        page,
+                    )
+                    self.assertIn('id="downloadDashboardButton"', page)
                 else:
                     for removed_text in (
                         "PHARMACY PERFORMANCE",

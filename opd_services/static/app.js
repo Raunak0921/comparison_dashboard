@@ -3,6 +3,7 @@
     requestId: 0,
     dateFilterApplied: false,
     data: null,
+    offlineInitialized: false,
     dimensions: {revenue: "department", services: "doctor"},
   };
   const $ = (selector) => document.querySelector(selector);
@@ -13,9 +14,10 @@
   const moneyFormat = new Intl.NumberFormat("en-IN", {
     style: "currency",
     currency: "INR",
-    maximumFractionDigits: 0,
+    maximumFractionDigits: 7,
   });
-  const formatMoney = (value) => moneyFormat.format(Number(value) || 0);
+  const formatMoney = (value) =>
+    `${moneyFormat.format((Number(value) || 0) / 10000000)} Cr`;
   const formatNumber = (value) => numberFormat.format(Number(value) || 0);
   const inclusiveDays = (start, end) => {
     if (!start || !end) return 0;
@@ -36,7 +38,218 @@
       });
   };
 
+  function parseCsv(text) {
+    const rows = [];
+    let row = [];
+    let field = "";
+    let quoted = false;
+    for (let index = 0; index < text.length; index += 1) {
+      const character = text[index];
+      if (quoted) {
+        if (character === '"' && text[index + 1] === '"') {
+          field += '"';
+          index += 1;
+        } else if (character === '"') {
+          quoted = false;
+        } else {
+          field += character;
+        }
+      } else if (character === '"' && field.length === 0) {
+        quoted = true;
+      } else if (character === ",") {
+        row.push(field);
+        field = "";
+      } else if (character === "\n" || character === "\r") {
+        row.push(field);
+        field = "";
+        if (row.some((cell) => cell !== "")) rows.push(row);
+        row = [];
+        if (character === "\r" && text[index + 1] === "\n") index += 1;
+      } else {
+        field += character;
+      }
+    }
+    row.push(field);
+    if (row.some((cell) => cell !== "")) rows.push(row);
+    if (!rows.length) return [];
+
+    const headers = rows[0].map((header) => header.replace(/^\uFEFF/, "").trim());
+    return rows.slice(1).map((cells) => Object.fromEntries(
+      headers.map((header, index) => [header, cells[index] || ""]),
+    ));
+  }
+
+  function csvDate(value) {
+    const text = String(value || "").trim();
+    const iso = text.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (iso) {
+      return `${iso[1]}-${iso[2].padStart(2, "0")}-${iso[3].padStart(2, "0")}`;
+    }
+    const dayFirst = text.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+    if (!dayFirst) return "";
+    return `${dayFirst[3]}-${dayFirst[2].padStart(2, "0")}-${dayFirst[1].padStart(2, "0")}`;
+  }
+
+  function csvNumber(value) {
+    const number = Number(String(value || "").replace(/,/g, "").trim());
+    return Number.isFinite(number) ? number : 0;
+  }
+
+  async function fetchOfflineRecords(hospitals) {
+    const exports = await Promise.all(hospitals.map(async (hospital) => {
+      const query = new URLSearchParams({hospital});
+      const response = await fetch(`/api/export.csv?${query.toString()}`, {
+        cache: "no-store",
+      });
+      if (
+        !response.ok
+        || !(response.headers.get("content-type") || "").includes("text/csv")
+      ) {
+        throw new Error(
+          `Could not load OPD filter data for ${hospital}. Check your login and restart the dashboard app.`,
+        );
+      }
+      return [hospital, parseCsv(await response.text())];
+    }));
+
+    const patientTokens = new Map();
+    const latestAllowedDate = new Date();
+    latestAllowedDate.setDate(latestAllowedDate.getDate() + 366);
+    const latestAllowed = [
+      latestAllowedDate.getFullYear(),
+      String(latestAllowedDate.getMonth() + 1).padStart(2, "0"),
+      String(latestAllowedDate.getDate()).padStart(2, "0"),
+    ].join("-");
+    const records = [];
+    exports.forEach(([hospital, rows]) => {
+      rows.forEach((row) => {
+        if (String(row.Type || "").trim().toLowerCase() !== "opd") return;
+        const date = csvDate(row.DOA);
+        if (!date || date.slice(0, 4) < "2000" || date > latestAllowed) return;
+        const uhid = String(row.UHID || "").trim();
+        const patientKey = `${hospital}\u0000${uhid}`;
+        if (uhid && !patientTokens.has(patientKey)) {
+          patientTokens.set(
+            patientKey,
+            globalThis.crypto?.randomUUID?.()
+              || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`,
+          );
+        }
+        records.push({
+          date,
+          hospital,
+          amount: csvNumber(row["Service Final Amount"]),
+          serviceType: String(row["Service Type"] || "").trim(),
+          serviceName: String(row["Service Name"] || "").trim(),
+          doctor: String(row["Doctor Name"] || "").trim(),
+          department: String(row["Dept. Name"] || "").trim(),
+          panel: String(row["Panel Name"] || "").trim(),
+          patientId: uhid ? patientTokens.get(patientKey) : null,
+        });
+      });
+    });
+    return records;
+  }
+
   async function loadData() {
+    const offlineSnapshot = window.__OPD_SERVICES_OFFLINE__;
+    if (offlineSnapshot) {
+      const hasOfflineRecords = Array.isArray(offlineSnapshot.offlineRecords)
+        && (offlineSnapshot.offlineRecords.length > 0 || !offlineSnapshot.data.hasData);
+      if (!hasOfflineRecords) {
+        if (!state.offlineInitialized) {
+          populateHospitals(
+            offlineSnapshot.data.hospitals || [],
+            offlineSnapshot.hospital || offlineSnapshot.data.hospital,
+          );
+          $("#hospitalFilter").value = offlineSnapshot.hospital
+            || offlineSnapshot.data.hospital
+            || "All Hospitals";
+          $("#startDate").value = offlineSnapshot.startDate
+            || offlineSnapshot.data.dateRange?.start
+            || "";
+          $("#endDate").value = offlineSnapshot.endDate
+            || offlineSnapshot.data.dateRange?.end
+            || "";
+          state.dateFilterApplied = Boolean(
+            offlineSnapshot.startDate && offlineSnapshot.endDate,
+          );
+          [
+            "#hospitalFilter",
+            "#startDate",
+            "#endDate",
+            "#applyFilters",
+            "#refreshButton",
+            "#downloadDashboardButton",
+          ].forEach((selector) => {
+            const control = $(selector);
+            if (control) control.disabled = true;
+          });
+          state.offlineInitialized = true;
+        }
+        state.data = offlineSnapshot.data;
+        updateDateControls(state.data.dateRange);
+        renderDashboard(state.data);
+        setStatus(state.data.hasData
+          ? "This offline copy is missing filter data. Restart the dashboard app and download a fresh copy to use filters."
+          : "No saved OPD service data was included in this download.");
+        return;
+      }
+
+      if (!state.offlineInitialized) {
+        populateHospitals(
+          offlineSnapshot.data.hospitals || [],
+          offlineSnapshot.hospital || "All Hospitals",
+        );
+        $("#hospitalFilter").value = offlineSnapshot.hospital || "All Hospitals";
+        $("#startDate").value = offlineSnapshot.startDate || "";
+        $("#endDate").value = offlineSnapshot.endDate || "";
+        state.dateFilterApplied = Boolean(
+          offlineSnapshot.startDate && offlineSnapshot.endDate,
+        );
+        $("#refreshButton").disabled = true;
+        $("#downloadDashboardButton").disabled = true;
+        state.offlineInitialized = true;
+      }
+
+      const hospital = $("#hospitalFilter").value || "All Hospitals";
+      const range = offlineDateRange(offlineSnapshot.offlineRecords || [], hospital);
+      updateDateControls(range);
+      if (state.dateFilterApplied) {
+        const startDate = $("#startDate").value;
+        const endDate = $("#endDate").value;
+        if (!startDate || !endDate) {
+          setStatus("Choose both a start and end date.", true);
+          return;
+        }
+        if (endDate < startDate) {
+          setStatus("The end date must be on or after the start date.", true);
+          return;
+        }
+        if (!range.start || startDate < range.start || endDate > range.end) {
+          setStatus(
+            `Choose dates within the available OPD data range (${range.start || "unavailable"} to ${range.end || "unavailable"}).`,
+            true,
+          );
+          return;
+        }
+      }
+
+      state.data = buildOfflineData(
+        offlineSnapshot.offlineRecords || [],
+        offlineSnapshot.data.hospitals || [],
+        hospital,
+        state.dateFilterApplied ? $("#startDate").value : range.start,
+        state.dateFilterApplied ? $("#endDate").value : range.end,
+        range,
+      );
+      renderDashboard(state.data);
+      setStatus(
+        `Offline dashboard snapshot. ${formatNumber(state.data.recordCount)} OPD services in the selected range.`,
+      );
+      return;
+    }
+
     const requestId = ++state.requestId;
     const query = new URLSearchParams({
       hospital: $("#hospitalFilter").value || "All Hospitals",
@@ -107,6 +320,85 @@
         end.value = dataRange.end || "";
       }
     }
+  }
+
+  function offlineDateRange(records, hospital) {
+    const dates = records
+      .filter((record) => hospital === "All Hospitals" || record.hospital === hospital)
+      .map((record) => record.date)
+      .filter(Boolean)
+      .sort();
+    return {
+      start: dates[0] || null,
+      end: dates[dates.length - 1] || null,
+    };
+  }
+
+  function buildOfflineData(records, hospitals, hospital, startDate, endDate, dateRange) {
+    const hospitalRecords = records.filter(
+      (record) => hospital === "All Hospitals" || record.hospital === hospital,
+    );
+    const filtered = hospitalRecords.filter(
+      (record) => (!startDate || record.date >= startDate)
+        && (!endDate || record.date <= endDate),
+    );
+    const periodDays = inclusiveDays(startDate, endDate);
+    const revenue = filtered.reduce(
+      (sum, record) => sum + (Number(record.amount) || 0),
+      0,
+    );
+    const patients = new Set(
+      filtered.map((record) => record.patientId).filter(Boolean),
+    );
+
+    function grouped(field, withServiceCount = false) {
+      const groups = new Map();
+      filtered.forEach((record) => {
+        const label = record[field] || "Unknown / Not Assigned";
+        const group = groups.get(label) || {label, revenue: 0, services: 0};
+        group.revenue += Number(record.amount) || 0;
+        group.services += 1;
+        groups.set(label, group);
+      });
+      return [...groups.values()]
+        .sort((left, right) => right.revenue - left.revenue)
+        .map((row) => withServiceCount
+          ? row
+          : {label: row.label, value: row.revenue});
+    }
+
+    const monthly = new Map();
+    filtered.forEach((record) => {
+      const month = record.date.slice(0, 7);
+      monthly.set(month, (monthly.get(month) || 0) + (Number(record.amount) || 0));
+    });
+
+    return {
+      hasData: hospitalRecords.length > 0,
+      hospital,
+      hospitals,
+      dateRange,
+      recordCount: filtered.length,
+      kpis: {
+        opdRevenue: revenue,
+        revenuePerDay: periodDays ? revenue / periodDays : 0,
+        servicesPerDay: periodDays ? filtered.length / periodDays : 0,
+        uniquePatients: patients.size,
+        serviceCount: filtered.length,
+        averageRevenuePerPatient: patients.size ? revenue / patients.size : 0,
+        averageRevenuePerService: filtered.length ? revenue / filtered.length : 0,
+      },
+      charts: {
+        monthlyRevenue: [...monthly.entries()]
+          .sort(([left], [right]) => left.localeCompare(right))
+          .map(([label, value]) => ({label, value})),
+        serviceTypes: grouped("serviceType"),
+        services: grouped("serviceName"),
+        byDoctor: grouped("doctor", true),
+        byDepartment: grouped("department", true),
+        byPanel: grouped("panel", true),
+      },
+    };
   }
 
   function renderDashboard(data) {
@@ -319,11 +611,129 @@
     status.classList.toggle("is-error", isError);
   }
 
+  async function downloadDashboard() {
+    const button = $("#downloadDashboardButton");
+    if (button.disabled) return;
+    button.disabled = true;
+    button.textContent = "Preparing…";
+    setStatus("Preparing the offline dashboard…");
+    try {
+      const selectedHospital = $("#hospitalFilter").value || "All Hospitals";
+      let selectedStartDate = null;
+      let selectedEndDate = null;
+      if (state.dateFilterApplied) {
+        selectedStartDate = $("#startDate").value;
+        selectedEndDate = $("#endDate").value;
+        if (!selectedStartDate || !selectedEndDate) {
+          throw new Error("Choose both a start and end date before downloading.");
+        }
+      }
+      const query = new URLSearchParams({
+        hospital: "All Hospitals",
+      });
+
+      const [dataResponse, pageResponse, styleResponse, appResponse, logoResponse] =
+        await Promise.all([
+          fetch(`/api/opd-services?${query.toString()}`, {cache: "no-store"}),
+          fetch("/opd-services/", {cache: "no-store"}),
+          fetch("/opd-services/styles.css", {cache: "no-store"}),
+          fetch("/opd-services/app.js", {cache: "no-store"}),
+          fetch("/assets/vedansh-logo.png", {cache: "no-store"}),
+        ]);
+      if (!dataResponse.ok) {
+        const error = await dataResponse.json();
+        throw new Error(error.error || `Download failed (${dataResponse.status}).`);
+      }
+      for (const [response, label] of [
+        [pageResponse, "dashboard page"],
+        [styleResponse, "dashboard styles"],
+        [appResponse, "dashboard scripts"],
+        [logoResponse, "dashboard logo"],
+      ]) {
+        if (!response.ok) {
+          throw new Error(`Could not load the ${label} for download.`);
+        }
+      }
+      const [data, pageTemplate, stylesheet, appScript, logoBlob] =
+        await Promise.all([
+          dataResponse.json(),
+          pageResponse.text(),
+          styleResponse.text(),
+          appResponse.text(),
+          logoResponse.blob(),
+        ]);
+      if (data.hasData) {
+        data.offlineRecords = await fetchOfflineRecords(data.hospitals || []);
+        if (!data.offlineRecords.length) {
+          throw new Error(
+            "No OPD rows were available to build offline hospital and date filters.",
+          );
+        }
+      }
+      if (
+        !pageTemplate.includes('href="/opd-services/styles.css"')
+        || !pageTemplate.includes('src="/opd-services/app.js')
+        || !pageTemplate.includes('src="/assets/vedansh-logo.png"')
+      ) {
+        throw new Error("The OPD dashboard template is incomplete.");
+      }
+      const logoDataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.addEventListener("load", () => resolve(reader.result));
+        reader.addEventListener("error", () => reject(
+          reader.error || new Error("The dashboard logo could not be prepared."),
+        ));
+        reader.readAsDataURL(logoBlob);
+      });
+      const snapshotJson = JSON.stringify({
+        data,
+        hospital: selectedHospital,
+        startDate: selectedStartDate,
+        endDate: selectedEndDate,
+      }).replace(/</g, "\\u003c");
+      const standaloneScript = appScript.replace(/<\/script/gi, "<\\/script");
+      const standaloneHtml = pageTemplate
+        .replace(
+          '<link rel="stylesheet" href="/opd-services/styles.css">',
+          `<style>\n${stylesheet}\n</style>`,
+        )
+        .replace(
+          /<script src="\/opd-services\/app\.js(?:\?[^"]*)?" defer><\/script>/,
+          "",
+        )
+        .replace(
+          'src="/assets/vedansh-logo.png"',
+          `src="${logoDataUrl}"`,
+        )
+        .replace(
+          "</body>",
+          `<script>window.__OPD_SERVICES_OFFLINE__=${snapshotJson};</script>\n`
+            + `<script>\n${standaloneScript}\n</script>\n</body>`,
+        );
+      const blob = new Blob([standaloneHtml], {type: "text/html"});
+      const link = document.createElement("a");
+      const objectUrl = URL.createObjectURL(blob);
+      link.href = objectUrl;
+      link.download = "Vedansh_Medicare_OPD_Services_Dashboard.html";
+      document.body.append(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60000);
+      setStatus("Offline dashboard downloaded.");
+    } catch (error) {
+      setStatus(error.message, true);
+    } finally {
+      button.disabled = false;
+      button.textContent = "Download";
+    }
+  }
+
   $("#applyFilters").addEventListener("click", () => {
     state.dateFilterApplied = Boolean($("#startDate").value || $("#endDate").value);
     loadData();
   });
   $("#refreshButton").addEventListener("click", loadData);
+  $("#downloadDashboardButton").addEventListener("click", downloadDashboard);
   ["#startDate", "#endDate"].forEach((selector) => {
     $(selector).addEventListener("change", () => {
       state.dateFilterApplied = Boolean($("#startDate").value || $("#endDate").value);

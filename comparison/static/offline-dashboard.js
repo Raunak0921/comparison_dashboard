@@ -61,11 +61,24 @@ function offlinePlausibleEventDates(rows) {
     String(latestAllowed.getMonth() + 1).padStart(2, "0"),
     String(latestAllowed.getDate()).padStart(2, "0"),
   ].join("-");
-  return rows.map(offlineEventDate).filter((date) =>
+  const plausibleDates = rows.map(offlineEventDate).filter((date) =>
     typeof date === "string"
       && /^\d{4}-\d{2}-\d{2}$/.test(date)
       && Number(date.slice(0, 4)) >= 2000
       && date <= latestAllowedText);
+  const distinctDates = [...new Set(plausibleDates)].sort();
+  const supportedDates = new Set();
+  for (let index = 1; index < distinctDates.length; index += 1) {
+    const previous = Date.parse(`${distinctDates[index - 1]}T00:00:00Z`);
+    const current = Date.parse(`${distinctDates[index]}T00:00:00Z`);
+    if (current - previous <= 366 * 24 * 60 * 60 * 1000) {
+      supportedDates.add(distinctDates[index - 1]);
+      supportedDates.add(distinctDates[index]);
+    }
+  }
+  return supportedDates.size
+    ? plausibleDates.filter((date) => supportedDates.has(date))
+    : plausibleDates;
 }
 
 function offlineFinancialYears(dates) {
@@ -249,11 +262,13 @@ function offlineConsultationCount(rows, schemaRows = rows) {
   return rows.filter(isConsultation).length;
 }
 
-function offlineGroup(rows, predicate, dimension, value = null) {
+function offlineGroup(rows, predicate, dimension, value = null, missingName = "Unknown") {
   const result = new Map();
   rows.forEach((row) => {
     if (!predicate(row)) return;
-    const name = String(offlineField(row, dimension) || "").trim() || "Unknown";
+    const rawName = String(offlineField(row, dimension) || "").trim();
+    if (!rawName && missingName === null) return;
+    const name = rawName || missingName;
     result.set(name, (result.get(name) || 0) + (value ? Number(offlineField(row, value) || 0) : 1));
   });
   return result;
@@ -340,8 +355,7 @@ function offlineKpis(
   const admissions = rows.filter((row) => offlineField(row, "type") === "Admission").length;
   const discharges = rows.filter(discharge);
   const bedDays = offlineSum(rows, discharge, "bedDays");
-  const doaDays = new Set(rows.map((row) => offlineField(row, "doa")).filter(Boolean)).size;
-  const beds = hospital === "NIMMS Hospital" ? 50 : hospital === "All Hospitals" ? 205 : 155;
+  const beds = hospital === "NIMMS Hospital" ? 50 : hospital === "All Hospitals" ? 206 : 156;
   const ipdRevenue = offlineSum(rows, discharge, "amount");
   const opdRevenue = offlineSum(rows, opd, "amount");
   return {
@@ -357,20 +371,20 @@ function offlineKpis(
     discharges: discharges.length,
     bed_days: bedDays,
     alos: discharges.length ? bedDays / discharges.length : 0,
-    occupancy: doaDays && beds ? bedDays / (beds * doaDays) * 100 : 0,
+    occupancy: selectedDays && beds ? bedDays / (beds * selectedDays) * 100 : 0,
     achievement: target ? (ipdRevenue + opdRevenue) / target * 100 : 0,
     target,
   };
 }
 
 function offlineInsightMoney(value) {
-  const amount = Number(value || 0);
-  if (Math.abs(amount) >= 10000000) return `₹${(amount / 10000000).toFixed(2)} Cr`;
-  if (Math.abs(amount) >= 100000) return `₹${(amount / 100000).toFixed(2)} L`;
-  return `₹${Math.round(amount).toLocaleString("en-IN")}`;
+  const amountInCrores = Number(value || 0) / 10000000;
+  return `₹${amountInCrores.toLocaleString("en-IN", {
+    maximumFractionDigits: 7,
+  })} Cr`;
 }
 
-function offlineInsights(rows, monthlyTarget) {
+function offlineInsights(rows, monthlyTarget, selectedDays = null) {
   const revenueRows = rows.filter((row) => ["OPD", "Discharge"].includes(offlineField(row, "type")));
   const ipdRows = revenueRows.filter((row) => offlineField(row, "type") === "Discharge");
   const opdRows = revenueRows.filter((row) => offlineField(row, "type") === "OPD");
@@ -382,7 +396,7 @@ function offlineInsights(rows, monthlyTarget) {
   const totalRevenue = ipdRevenue + opdRevenue;
   const share = (amount, total) => total > 0 ? amount / total * 100 : 0;
   const leader = (list, dimension) => {
-    const groups = offlineGroup(list, () => true, dimension, "amount");
+    const groups = offlineGroup(list, () => true, dimension, "amount", "Unknown / Not Assigned");
     return [...groups.entries()].sort((left, right) => right[1] - left[1])[0] || ["—", 0];
   };
   const [department, departmentRevenue] = leader(ipdRows, "department");
@@ -410,15 +424,22 @@ function offlineInsights(rows, monthlyTarget) {
   const bestDayLabel = bestDay ? new Date(`${bestDay[0]}T00:00:00`).toLocaleDateString(
     "en-GB", { day: "numeric", month: "short" },
   ) : "—";
+  const dayCount = selectedDays ?? dateRevenue.size;
+  const opdDiscount = opdGross === null ? null : opdGross - opdRevenue;
   const items = [
-    ["🎯", "Days daily target was met", dateRevenue.size ? `${achievedDays} of ${dateRevenue.size} days` : "—"],
+    ["🎯", "Days daily target was met", dayCount ? `${achievedDays} of ${dayCount} days` : "—"],
     ["🏆", "Best earning day", bestDay ? `${bestDayLabel} · ${offlineInsightMoney(bestDay[1])}` : "—"],
     ["🔀", "Revenue from IPD vs OPD", totalRevenue ? `IPD ${share(ipdRevenue, totalRevenue).toFixed(0)}% · OPD ${share(opdRevenue, totalRevenue).toFixed(0)}%` : "—"],
     ["🏥", "Top earning department", leaderValue(department, departmentRevenue)],
     ["🩺", "Top earning doctor", leaderValue(doctor, doctorRevenue)],
     ["🏷️", "Top paying panel", leaderValue(panel, panelRevenue)],
-    ["💳", "Payment still pending", `${offlineInsightMoney(pending)} (${share(pending, ipdBilling).toFixed(0)}% of IPD billing)`],
+    ["💳", "Credit due pending", `${offlineInsightMoney(pending)} (${share(pending, ipdBilling).toFixed(0)}% of IPD billing)`],
+    ["🧾", "OPD gross amount", opdGross !== null ? offlineInsightMoney(opdGross) : "—"],
     ["✅", "OPD final amount (received)", opdGross > 0 ? `${offlineInsightMoney(opdRevenue)} (${share(opdRevenue, opdGross).toFixed(0)}% of gross)` : offlineInsightMoney(opdRevenue)],
+    ["🏷️", "OPD discount / concession", opdDiscount === null ? "—"
+      : opdDiscount > 0 && opdGross
+        ? `${offlineInsightMoney(opdDiscount)} (${share(opdDiscount, opdGross).toFixed(0)}% of gross)`
+        : offlineInsightMoney(opdDiscount)],
   ].map(([icon, label, value]) => ({ icon, label, value }));
   return {
     department, doctor, panel,
@@ -454,7 +475,7 @@ function offlineServices(rows) {
 
 function offlineCharts(
   rows, kpis, months, monthlyTarget, selectedRange, periods,
-  yearlyTrends = false, schemaRows = rows,
+  yearlyTrends = false, schemaRows = rows, selectedDays = null,
 ) {
   const discharge = (row) => offlineField(row, "type") === "Discharge";
   const admission = (row) => offlineField(row, "type") === "Admission";
@@ -535,8 +556,8 @@ function offlineCharts(
     dischargeDoctors: offlineRanked(offlineGroup(rows, discharge, "doctor")),
     admissionDepartments: offlineRanked(offlineGroup(rows, admission, "department")),
     admissionDoctors: offlineRanked(offlineGroup(rows, admission, "doctor")),
-    ipdRevenueDepartments: offlineRanked(offlineGroup(rows, discharge, "department", "amount")),
-    ipdRevenueDoctors: offlineRanked(offlineGroup(rows, discharge, "doctor", "amount")),
+    ipdRevenueDepartments: offlineRanked(offlineGroup(rows, discharge, "department", "amount", null)),
+    ipdRevenueDoctors: offlineRanked(offlineGroup(rows, discharge, "doctor", "amount", null)),
     opdDoctors: offlineRanked(offlineGroup(
       rows, isConsultation, "doctor",
     )),
@@ -578,7 +599,7 @@ function offlineCharts(
         monthlyTarget,
       },
     },
-    insights: offlineInsights(rows, monthlyTarget),
+    insights: offlineInsights(rows, monthlyTarget, selectedDays),
     granularity,
     dischargeCount: rows.filter(discharge).length,
     admissionCount: rows.filter(admission).length,
@@ -618,12 +639,9 @@ function offlineDashboard(query) {
   const rows = offlineFilter(inRange, months, periods);
   const monthlyTarget = offlineMonthlyTarget(hospital);
   const target = offlineDashboardTarget(monthlyTarget, start, end, months, periods);
+  const selectedDays = offlineSelectedDays(allRows, months, periods, { start, end });
   const kpis = offlineKpis(
-    rows, hospital, target,
-    offlineSelectedDays(
-      allRows, months, periods, { start, end },
-    ),
-    allRows,
+    rows, hospital, target, selectedDays, allRows,
   );
   return {
     hasData: true,
@@ -639,6 +657,7 @@ function offlineDashboard(query) {
       rows, kpis, months, monthlyTarget, selectedRange, periods,
       !hasSelectedRange && !months.length && !periods.length,
       allRows,
+      selectedDays,
     ),
   };
 }
@@ -666,6 +685,28 @@ function offlineComparisonOptions() {
   };
 }
 
+function offlineComparisonMonthRanges(filters, side) {
+  const selectedMonths = filters[`months${side}`] ?? filters.months
+    ?? filters[`month${side}`] ?? filters.month1;
+  const months = (Array.isArray(selectedMonths)
+    ? selectedMonths : String(selectedMonths || "").split(","))
+    .map((month) => String(month).trim())
+    .filter(Boolean);
+  const sideYear = filters[`year${side}`];
+  const year = Number(sideYear ?? (Number(filters.year) - (side === "2" ? 1 : 0)));
+  const monthDays = (calendarYear, month) => new Date(calendarYear, month, 0).getDate();
+  return months.map((month) => {
+    const monthNumber = OFFLINE_MONTHS.indexOf(month) + 1;
+    if (!monthNumber || !Number.isFinite(year)) return null;
+    const calendarYear = sideYear && monthNumber < 4 ? year + 1 : year;
+    const padded = (number) => String(number).padStart(2, "0");
+    return [
+      `${calendarYear}-${padded(monthNumber)}-01`,
+      `${calendarYear}-${padded(monthNumber)}-${padded(monthDays(calendarYear, monthNumber))}`,
+    ];
+  }).filter(Boolean).sort((left, right) => left[0].localeCompare(right[0]));
+}
+
 function offlineComparisonRange(filters, side) {
   const monthDays = (year, month) => new Date(year, month, 0).getDate();
   const padded = (number) => String(number).padStart(2, "0");
@@ -681,9 +722,9 @@ function offlineComparisonRange(filters, side) {
     return [makeDate(year, 4, 1), makeDate(year + 1, 3, 31)];
   }
   if (mode === "Month") {
-    const year = Number(filters.year);
-    const month = OFFLINE_MONTHS.indexOf(filters[`month${side}`]) + 1;
-    return [makeDate(year, month, 1), makeDate(year, month, monthDays(year, month))];
+    const ranges = offlineComparisonMonthRanges(filters, side);
+    if (!ranges.length) return ["", ""];
+    return [ranges[0][0], ranges[ranges.length - 1][1]];
   }
   if (mode === "Last Months") {
     const count = Number(filters.monthsCount);
@@ -728,7 +769,14 @@ function offlinePeriodRows(rows, filters, side) {
       return date && date >= start && date <= end;
     });
   }
-  if (mode === "Month" || mode === "Week" || mode === "Period") {
+  if (mode === "Month") {
+    const ranges = offlineComparisonMonthRanges(filters, side);
+    return rows.filter((row) => {
+      const date = offlineEventDate(row);
+      return date && ranges.some(([start, end]) => date >= start && date <= end);
+    });
+  }
+  if (mode === "Week" || mode === "Period") {
     const year = Number(filters.year);
     const month = mode === "Month"
       ? filters[`month${side}`] : filters.month;
@@ -762,7 +810,7 @@ function offlineChangeLabel(value) {
   return value === 0 ? "0.0%" : `${value > 0 ? "+" : ""}${value.toFixed(1)}%`;
 }
 
-function offlineComparisonSummary(metrics, moverData, filters) {
+function offlineComparisonSummary(metrics, moverData, filters, periodDaysOverride = null) {
   const metricValues = (label) => {
     const metric = metrics.find((item) => item.label === label);
     return metric
@@ -775,7 +823,7 @@ function offlineComparisonSummary(metrics, moverData, filters) {
       period2: period,
     }))
     : ["1", "2"].map((side) => ({ side }));
-  const periodDays = sides.map(({ side, period1, period2 }) => {
+  const periodDays = periodDaysOverride || sides.map(({ side, period1, period2 }) => {
     const periodFilters = period1 ? { ...filters, period1, period2 } : filters;
     const [start, end] = offlineComparisonRange(
       periodFilters, period1 ? "1" : side,
@@ -798,8 +846,9 @@ function offlineComparisonSummary(metrics, moverData, filters) {
     )
     : 0;
   const creditDue = metricValues("Credit due");
+  const cashDue = metricValues("Cash due");
   const collected = ipdRevenue.map((revenue, index) =>
-    Math.max(0, revenue - creditDue[index]),
+    Math.max(0, revenue - cashDue[index] - creditDue[index]),
   );
   const netIpdChange = ipdRevenue[lastIndex] - ipdRevenue[0];
   const biggestIpdRevenueMovers = {};
@@ -835,19 +884,239 @@ function offlineComparisonSummary(metrics, moverData, filters) {
   };
 }
 
+function offlineHospitalComparison(rows, query, filters) {
+  const periodFilters = { ...filters };
+  if (filters.compareBy === "Year") periodFilters.year2 = filters.year1;
+  else if (filters.compareBy === "Month") periodFilters.month2 = filters.month1;
+  else if (filters.compareBy === "From-To") {
+    periodFilters.start2 = filters.start1;
+    periodFilters.end2 = filters.end1;
+  }
+  const hospitals = [...new Set(window.__OFFLINE_DATA__.datasets
+    .map((item) => item.hospital_name)
+    .filter((name) => name && name !== "All Hospitals" && name !== "Default Hospital"))]
+    .sort((left, right) => left.localeCompare(right));
+  const parts = hospitals.map((hospital) => {
+    const partUrl = new URL("/api/comparison", window.location.href);
+    partUrl.search = new URLSearchParams({
+      hospital,
+      filters: JSON.stringify(periodFilters),
+    }).toString();
+    return offlineComparisonPair(rows, partUrl);
+  });
+  const available = parts.map((part) => part.hasData);
+  const labels = hospitals.filter((_, index) => available[index]);
+  const availableParts = parts.filter((part) => part.hasData);
+  if (!availableParts.length) {
+    return { hasData: false, message: "No records found for the selected comparison period." };
+  }
+  const base = availableParts[0];
+  const seriesKeys = labels.map((_, index) => index < 3
+    ? ["first", "second", "third"][index] : `period${index + 1}`);
+  const metrics = base.metrics.map((metric, metricIndex) => {
+    const values = availableParts.map((part) =>
+      Number(part.metrics[metricIndex]?.first) || 0);
+    const changeValue = values.length >= 2 && values[0]
+      ? (values[values.length - 1] - values[0]) / values[0] * 100 : null;
+    return {
+      label: metric.label,
+      kind: metric.kind,
+      values,
+      ...(changeValue === null ? { change: "N/A" } : {
+        changeValue,
+        change: `${changeValue > 0 ? "+" : ""}${changeValue.toFixed(1)}%`,
+      }),
+    };
+  });
+  const mergeChart = (collection, key, limit = 10) => {
+    const merged = new Map();
+    availableParts.forEach((part, index) => {
+      (part[collection]?.[key] || []).forEach((row) => {
+        if (!merged.has(row.label)) merged.set(row.label, Array(labels.length).fill(0));
+        merged.get(row.label)[index] = Number(row.first) || 0;
+      });
+    });
+    const result = [...merged].map(([label, values]) => ({
+      label,
+      ...Object.fromEntries(labels.map((hospital, index) => [hospital, values[index]])),
+      ...Object.fromEntries(seriesKeys.map((seriesKey, index) => [seriesKey, values[index]])),
+      Change: values.length >= 2
+        ? offlineChangeLabel(offlineChange(values[values.length - 1], values[0])) : 0,
+    })).sort((left, right) => Math.max(
+      ...seriesKeys.map((keyName) => Number(right[keyName]) || 0),
+    ) - Math.max(...seriesKeys.map((keyName) => Number(left[keyName]) || 0)));
+    return limit === null ? result : result.slice(0, limit);
+  };
+  const mergeNamed = (collection, dimension) => {
+    const merged = new Map();
+    availableParts.forEach((part, index) => {
+      (part[collection] || []).forEach((row) => {
+        const name = row[dimension];
+        if (!name) return;
+        if (!merged.has(name)) merged.set(name, Array(labels.length).fill(0));
+        merged.get(name)[index] = Number(row[base.labels[0]]) || Number(row.first) || 0;
+      });
+    });
+    return [...merged].map(([name, values]) => ({
+      [dimension]: name,
+      ...Object.fromEntries(labels.map((hospital, index) => [hospital, values[index]])),
+      ...Object.fromEntries(seriesKeys.map((key, index) => [key, values[index]])),
+      ...(values.length >= 2 ? {
+        Change: offlineChangeLabel(offlineChange(values.at(-1), values[0])),
+      } : {}),
+    }));
+  };
+  const chartTotals = Object.fromEntries(Object.keys(base.chartTotals).map((key) => [
+    key,
+    availableParts.map((part) => Number(part.chartTotals?.[key]?.[0]) || 0),
+  ]));
+  chartTotals.opdServices = labels.map((hospital, index) =>
+    availableParts[index].services.reduce((total, row) => total + Number(row[base.labels[0]] || 0), 0));
+  const trends = Object.fromEntries(Object.keys(base.trends).map((key) => {
+    const merged = new Map();
+    availableParts.forEach((part, index) => {
+      (part.trends[key]?.rows || []).forEach((row) => {
+        if (!merged.has(row.label)) merged.set(row.label, Array(labels.length).fill(0));
+        merged.get(row.label)[index] = Number(row.first) || 0;
+      });
+    });
+    return [key, {
+      title: base.trends[key]?.title || "",
+      granularity: "day",
+      rows: [...merged].map(([label, values]) => ({
+        label,
+        ...Object.fromEntries(labels.map((hospital, index) => [hospital, values[index]])),
+        ...Object.fromEntries(seriesKeys.map((seriesKey, index) => [seriesKey, values[index]])),
+      })),
+      totals: availableParts.map((part) => Number(part.trends[key]?.totals?.[0]) || 0),
+    }];
+  }));
+  const moverData = {};
+  for (const metricKey of Object.keys(base.moverData || {})) {
+    moverData[metricKey] = {};
+    for (const dimension of Object.keys(base.moverData[metricKey] || {})) {
+      const merged = new Map();
+      availableParts.forEach((part, index) => {
+        (part.moverData?.[metricKey]?.[dimension] || []).forEach((row) => {
+          if (!merged.has(row.name)) merged.set(row.name, Array(labels.length).fill(0));
+          merged.get(row.name)[index] = Number(row.values?.[0] ?? row.first) || 0;
+        });
+      });
+      moverData[metricKey][dimension] = [...merged].map(([name, values]) => ({
+        name, values, first: values[0] || 0, second: values.at(-1) || 0,
+      }));
+    }
+  }
+  const revenueValues = metrics.find((metric) => metric.label === "Revenue")?.values || [];
+  const chartKeys = Object.keys(base.charts || {});
+  const ranges = availableParts.map((part) => part.periodRanges[0]);
+  const periodDays = availableParts.map((part) => part.summary.periodDays[0]);
+  return {
+    ...base,
+    hospital: "All Hospitals",
+    labels,
+    recordCounts: availableParts.map((part) => part.recordCounts[0]),
+    metrics,
+    periodRanges: ranges,
+    summary: offlineComparisonSummary(metrics, moverData, filters, periodDays),
+    monthlyTarget: availableParts.reduce((total, part) => total + Number(part.monthlyTarget || 0), 0),
+    trends,
+    chartTotals,
+    revenueTrend: {
+      title: "Total revenue comparison",
+      rows: [{
+        label: "Total revenue",
+        ...Object.fromEntries(labels.map((hospital, index) => [hospital, revenueValues[index] || 0])),
+        ...Object.fromEntries(seriesKeys.map((key, index) => [key, revenueValues[index] || 0])),
+      }],
+      totals: revenueValues,
+    },
+    charts: {
+      ...Object.fromEntries(chartKeys.map((key) => [key, mergeChart("charts", key)])),
+      opdServices: mergeNamed("services", "Service").map((row) => ({
+        label: row.Service,
+        ...Object.fromEntries(labels.map((hospital) => [hospital, row[hospital] || 0])),
+        ...Object.fromEntries(seriesKeys.map((key) => [key, row[key] || 0])),
+        ...(row.Change === undefined ? {} : { Change: row.Change }),
+      })),
+    },
+    fullCharts: Object.fromEntries(Object.keys(base.fullCharts || {}).map((key) =>
+      [key, mergeChart("fullCharts", key, null)])),
+    departments: mergeNamed("departments", "Department"),
+    doctors: mergeNamed("doctors", "Doctor"),
+    services: mergeNamed("services", "Service"),
+    panels: [],
+    moverData,
+    managementInsights: base.managementInsights || {},
+    insights: [],
+  };
+}
+
 function offlineComparison(rows, query) {
   const filters = JSON.parse(query.searchParams.get("filters") || "{}");
-  if (filters.compareBy !== "Period" || filters.period !== "All Periods") {
+  if ((query.searchParams.get("hospital") || "All Hospitals") === "All Hospitals"
+    && filters.compareBy !== "Period"
+    && !(filters.compareBy === "Month" && Object.hasOwn(filters, "years"))) {
+    return offlineHospitalComparison(rows, query, filters);
+  }
+  const monthYearComparison = filters.compareBy === "Month"
+    && Object.hasOwn(filters, "years");
+  if ((query.searchParams.get("hospital") || "All Hospitals") === "All Hospitals"
+    && monthYearComparison) {
+    return {
+      hasData: false,
+      message: "Select an individual hospital for multi-year month comparisons.",
+    };
+  }
+  if ((filters.compareBy !== "Period" || filters.period !== "All Periods")
+    && !monthYearComparison) {
     return offlineComparisonPair(rows, query);
   }
 
-  const parts = OFFLINE_PERIODS.map((period) => {
-    const periodFilters = {
-      ...filters,
-      period,
-      period1: period,
-      period2: period,
-    };
+  let definitions;
+  if (monthYearComparison) {
+    const parseList = (value) => (Array.isArray(value)
+      ? value : String(value || "").split(","))
+      .map((item) => String(item).trim()).filter(Boolean);
+    const years = parseList(filters.years);
+    const months = parseList(filters.months);
+    if (!years.length || !months.length || months.some((month) => !OFFLINE_MONTHS.includes(month))) {
+      return { hasData: false, message: "Select valid financial years and months." };
+    }
+    if (new Set(years).size !== years.length) {
+      return { hasData: false, message: "Select each financial year only once." };
+    }
+    if (years.length === 1 && months.length < 2) {
+      return {
+        hasData: false,
+        message: "Select at least two months to compare within one financial year.",
+      };
+    }
+    const monthOrder = [...OFFLINE_MONTHS.slice(3), ...OFFLINE_MONTHS.slice(0, 3)];
+    definitions = years.length === 1
+      ? months.sort((left, right) => monthOrder.indexOf(left) - monthOrder.indexOf(right))
+        .map((month) => ({
+          label: `${month} · ${years[0]}-${String((Number(years[0]) + 1) % 100).padStart(2, "0")}`,
+          filters: {
+            compareBy: "Month", year1: years[0], months1: [month],
+            year2: years[0], months2: [month],
+          },
+        }))
+      : years.map((year) => ({
+        label: `${year}-${String((Number(year) + 1) % 100).padStart(2, "0")}`,
+        filters: {
+          compareBy: "Month", year1: year, months1: months,
+          year2: year, months2: months,
+        },
+      }));
+  } else {
+    definitions = OFFLINE_PERIODS.map((period) => ({
+      label: period,
+      filters: { ...filters, period, period1: period, period2: period },
+    }));
+  }
+  const labels = definitions.map((item) => item.label);
+  const parts = definitions.map(({ filters: periodFilters }) => {
     const partUrl = new URL("/api/comparison", window.location.href);
     partUrl.search = new URLSearchParams({
       hospital: query.searchParams.get("hospital") || "All Hospitals",
@@ -863,7 +1132,8 @@ function offlineComparison(rows, query) {
     };
   }
   const base = parts[available.indexOf(true)];
-  const seriesKeys = ["first", "second", "third"];
+  const seriesKeys = labels.map((_, index) => index < 3
+    ? ["first", "second", "third"][index] : `period${index + 1}`);
   const metrics = base.metrics.map((metric, metricIndex) => ({
     label: metric.label,
     kind: metric.kind,
@@ -871,12 +1141,11 @@ function offlineComparison(rows, query) {
       ? Number(part.metrics[metricIndex].first) || 0
       : 0),
   }));
-  const chartKeys = Object.keys(base.charts);
-  const charts = Object.fromEntries(chartKeys.map((key) => {
+  const mergeBreakdownChart = (key, collection, limit) => {
     const rowsByLabel = new Map();
     parts.forEach((part, index) => {
       if (!available[index]) return;
-      (part.charts[key] || []).forEach((row) => {
+      (part[collection]?.[key] || []).forEach((row) => {
         if (!rowsByLabel.has(row.label)) rowsByLabel.set(row.label, {});
         rowsByLabel.get(row.label)[seriesKeys[index]] = Number(row.first) || 0;
       });
@@ -889,8 +1158,12 @@ function offlineComparison(rows, query) {
     })).sort((left, right) => Math.max(
       ...seriesKeys.map((seriesKey) => right[seriesKey]),
     ) - Math.max(...seriesKeys.map((seriesKey) => left[seriesKey])));
-    return [key, rowsForChart.slice(0, 10)];
-  }));
+    return limit === null ? rowsForChart : rowsForChart.slice(0, limit);
+  };
+  const charts = Object.fromEntries(Object.keys(base.charts).map((key) =>
+    [key, mergeBreakdownChart(key, "charts", 10)]));
+  const fullCharts = Object.fromEntries(Object.keys(base.fullCharts || {}).map((key) =>
+    [key, mergeBreakdownChart(key, "fullCharts", null)]));
   const chartTotals = Object.fromEntries(Object.keys(base.chartTotals).map((key) => [
     key,
     parts.map((part, index) => available[index]
@@ -931,7 +1204,7 @@ function offlineComparison(rows, query) {
         parts.forEach((part, index) => {
           if (!available[index]) return;
           (part.moverData?.[metricKey]?.[dimension] || []).forEach((row) => {
-            if (!valuesByName.has(row.name)) valuesByName.set(row.name, [0, 0, 0]);
+            if (!valuesByName.has(row.name)) valuesByName.set(row.name, Array(labels.length).fill(0));
             valuesByName.get(row.name)[index] = Number(row.values?.[0]) || 0;
           });
         });
@@ -939,18 +1212,22 @@ function offlineComparison(rows, query) {
       }),
     )],
   ));
-  const ranges = OFFLINE_PERIODS.map((period) =>
-    offlineComparisonRange({ ...filters, period1: period, period2: period }, "1"));
-  const summaryFilters = {
-    ...filters,
-    period1: OFFLINE_PERIODS[0],
-    period2: OFFLINE_PERIODS[OFFLINE_PERIODS.length - 1],
-  };
-  const summary = offlineComparisonSummary(metrics, moverData, summaryFilters);
+  const ranges = definitions.map(({ filters: periodFilters }) =>
+    offlineComparisonRange(periodFilters, "1"));
+  const rangeDayCount = (rangeList) => rangeList.reduce((total, [start, end]) =>
+    total + Math.max(0,
+      Math.floor((new Date(`${end}T00:00:00`) - new Date(`${start}T00:00:00`))
+        / 86400000) + 1), 0);
+  const summaryPeriodDays = parts.map((part, index) => available[index]
+    ? Number(part.summary?.periodDays?.[0]) || 0
+    : rangeDayCount(monthYearComparison
+      ? offlineComparisonMonthRanges(definitions[index].filters, "1")
+      : [ranges[index]]));
+  const summary = offlineComparisonSummary(metrics, moverData, filters, summaryPeriodDays);
   const revenueValues = metrics.find((metric) => metric.label === "Revenue")?.values || [];
   return {
     ...base,
-    labels: OFFLINE_PERIODS,
+    labels,
     recordCounts: parts.map((part, index) => available[index] ? part.recordCounts[0] : 0),
     metrics,
     periodRanges: ranges,
@@ -958,6 +1235,7 @@ function offlineComparison(rows, query) {
     moverData,
     chartTotals,
     charts,
+    fullCharts,
     trends,
     revenueTrend: {
       title: "Total revenue by billing period",
@@ -974,7 +1252,7 @@ function offlineComparison(rows, query) {
       return {
         label: metric.label,
         message: change !== "0.0%" && change !== "N/A"
-          ? `${OFFLINE_PERIODS[2]} is ${change} versus ${OFFLINE_PERIODS[0]}.`
+          ? `${labels[labels.length - 1]} is ${change} versus ${labels[0]}.`
           : `${metric.label} is broadly unchanged across billing periods.`,
         positive: last > first
           && !["Occupancy", "Average stay"].includes(metric.label),
@@ -1004,7 +1282,17 @@ function offlineComparisonPair(rows, query) {
       }
       return `${year}-${String((year + 1) % 100).padStart(2, "0")}`;
     });
-  } else if (filters.compareBy === "Month") labels = [filters.month1, filters.month2];
+  } else if (filters.compareBy === "Month") {
+    const monthLabel = (side) => {
+      const monthValue = filters[`months${side}`] ?? filters[`month${side}`]
+        ?? filters.months ?? filters.month1;
+      const monthNames = (Array.isArray(monthValue)
+        ? monthValue : String(monthValue || "").split(","))
+        .map((month) => String(month).trim()).filter(Boolean);
+      return monthNames.join(", ") || "Month";
+    };
+    labels = [monthLabel("1"), monthLabel("2")];
+  }
   else if (filters.compareBy === "Last Months") {
     labels = [range1, range2].map(([start, end]) => {
       const format = (date) => `${OFFLINE_MONTHS[Number(date.slice(5, 7)) - 1].slice(0, 3)} ${date.slice(0, 4)}`;
@@ -1016,8 +1304,31 @@ function offlineComparisonPair(rows, query) {
   else labels = [`${filters.start1} – ${filters.end1}`, `${filters.start2} – ${filters.end2}`];
   if (labels[0] === labels[1]) labels = [`${labels[0]} · Period 1`, `${labels[1]} · Period 2`];
   const monthlyTarget = offlineMonthlyTarget(hospital);
-  const targets = [range1, range2].map((range) => offlineTargetForRanges(monthlyTarget, [range]));
-  const kpis = [offlineKpis(first, hospital, targets[0]), offlineKpis(second, hospital, targets[1])];
+  const targetRanges = filters.compareBy === "Month"
+    ? ["1", "2"].map((side) => offlineComparisonMonthRanges(filters, side))
+    : [[range1], [range2]];
+  const targets = targetRanges.map((ranges) => offlineTargetForRanges(monthlyTarget, ranges));
+  const selectedDays = [range1, range2].map(([start, end]) =>
+    Math.floor((new Date(`${end}T00:00:00`) - new Date(`${start}T00:00:00`))
+      / 86400000) + 1);
+  const periodDays = ["1", "2"].map((side, index) => {
+    const ranges = filters.compareBy === "Month"
+      ? offlineComparisonMonthRanges(filters, side) : [index === 0 ? range1 : range2];
+    const dates = (index === 0 ? first : second)
+      .map(offlineEventDate).filter(Boolean).sort();
+    const latest = dates[dates.length - 1];
+    return ranges.reduce((total, [start, end]) => {
+      if (latest && start > latest) return total;
+      const cappedEnd = latest && latest < end ? latest : end;
+      return total + Math.max(0,
+        Math.floor((new Date(`${cappedEnd}T00:00:00`) - new Date(`${start}T00:00:00`))
+          / 86400000) + 1);
+    }, 0);
+  });
+  const kpis = [
+    offlineKpis(first, hospital, targets[0], selectedDays[0], scoped),
+    offlineKpis(second, hospital, targets[1], selectedDays[1], scoped),
+  ];
   const metricDefs = [
     ["Revenue", "revenue", "currency"], ["IPD revenue", "ipd_revenue", "currency"],
     ["OPD revenue", "opd_revenue", "currency"], ["Revenue target", "target", "currency"],
@@ -1032,12 +1343,13 @@ function offlineComparisonPair(rows, query) {
     return { label, first: kpis[0][key], second: kpis[1][key],
       change: offlineChangeLabel(changeValue), changeValue, kind };
   });
-  const countBy = (periodRows, predicate, dimension, value = null) =>
-    offlineGroup(periodRows, predicate, dimension, value);
-  const pairChart = (left, right) => {
+  const countBy = (periodRows, predicate, dimension, value = null, missingName = "Unknown") =>
+    offlineGroup(periodRows, predicate, dimension, value, missingName);
+  const pairChart = (left, right, limit = 10) => {
     const names = new Set([...left.keys(), ...right.keys()]);
-    return [...names].map((label) => ({ label, first: left.get(label) || 0, second: right.get(label) || 0 }))
+    const rows = [...names].map((label) => ({ label, first: left.get(label) || 0, second: right.get(label) || 0 }))
       .sort((a, b) => Math.max(b.first, b.second) - Math.max(a.first, a.second));
+    return limit === null ? rows : rows.slice(0, limit);
   };
   const pairMoverRows = (left, right) => {
     const names = new Set([...left.keys(), ...right.keys()]);
@@ -1054,8 +1366,7 @@ function offlineComparisonPair(rows, query) {
       [labels[1]]: right.get(name) || 0,
     }));
   };
-  const consultation = (row) => offlineField(row, "type") === "OPD"
-    && String(offlineField(row, "serviceType") || "").toLowerCase() === "consultation";
+  const consultation = offlineConsultationMatcher(scoped);
   const dischargeDepartments = [
     countBy(first, (row) => offlineField(row, "type") === "Discharge", "department"),
     countBy(second, (row) => offlineField(row, "type") === "Discharge", "department"),
@@ -1073,12 +1384,12 @@ function offlineComparisonPair(rows, query) {
     countBy(second, (row) => offlineField(row, "type") === "Admission", "doctor"),
   ];
   const ipdRevenueDepartments = [
-    countBy(first, (row) => offlineField(row, "type") === "Discharge", "department", "amount"),
-    countBy(second, (row) => offlineField(row, "type") === "Discharge", "department", "amount"),
+    countBy(first, (row) => offlineField(row, "type") === "Discharge", "department", "amount", null),
+    countBy(second, (row) => offlineField(row, "type") === "Discharge", "department", "amount", null),
   ];
   const ipdRevenueDoctors = [
-    countBy(first, (row) => offlineField(row, "type") === "Discharge", "doctor", "amount"),
-    countBy(second, (row) => offlineField(row, "type") === "Discharge", "doctor", "amount"),
+    countBy(first, (row) => offlineField(row, "type") === "Discharge", "doctor", "amount", null),
+    countBy(second, (row) => offlineField(row, "type") === "Discharge", "doctor", "amount", null),
   ];
   const opdDoctors = [
     countBy(first, consultation, "doctor"),
@@ -1107,6 +1418,12 @@ function offlineComparisonPair(rows, query) {
     key === "opdServices" ? "services" : key,
     pairChart(left, right),
   ]));
+  const fullCharts = Object.fromEntries(Object.entries(chartGroups)
+    .filter(([key]) => key !== "panels")
+    .map(([key, [left, right]]) => [
+      key === "opdServices" ? "services" : key,
+      pairChart(left, right, null),
+    ]));
   const chartTotals = Object.fromEntries(Object.entries(chartGroups).map(([key, [left, right]]) => [
     key,
     [left, right].map((group) => [...group.values()].reduce((total, value) => total + value, 0)),
@@ -1120,12 +1437,12 @@ function offlineComparisonPair(rows, query) {
   const moverData = {
     ipdRevenue: {
       departments: pairMoverRows(
-        countBy(first, (row) => offlineField(row, "type") === "Discharge", "department", "amount"),
-        countBy(second, (row) => offlineField(row, "type") === "Discharge", "department", "amount"),
+        countBy(first, (row) => offlineField(row, "type") === "Discharge", "department", "amount", null),
+        countBy(second, (row) => offlineField(row, "type") === "Discharge", "department", "amount", null),
       ),
       doctors: pairMoverRows(
-        countBy(first, (row) => offlineField(row, "type") === "Discharge", "doctor", "amount"),
-        countBy(second, (row) => offlineField(row, "type") === "Discharge", "doctor", "amount"),
+        countBy(first, (row) => offlineField(row, "type") === "Discharge", "doctor", "amount", null),
+        countBy(second, (row) => offlineField(row, "type") === "Discharge", "doctor", "amount", null),
       ),
       panels: pairMoverRows(
         countBy(first, (row) => offlineField(row, "type") === "Discharge", "panel", "amount"),
@@ -1176,7 +1493,10 @@ function offlineComparisonPair(rows, query) {
     },
   };
   const revenueTrend = offlineComparisonTrend(first, second, filters, labels);
-  const insights = [offlineInsights(first), offlineInsights(second)];
+  const insights = [
+    offlineInsights(first, monthlyTarget, periodDays[0]),
+    offlineInsights(second, monthlyTarget, periodDays[1]),
+  ];
   const namedRows = (left, right, nameKey) => pairNamedRows(left, right, nameKey);
   const serviceRows = pairNamedRows(services[0], services[1], "Service");
   return {
@@ -1184,9 +1504,10 @@ function offlineComparisonPair(rows, query) {
     periodRanges: [range1, range2],
     monthlyTarget,
     trends: comparisonTrends,
-    summary: offlineComparisonSummary(metrics, moverData, filters), moverData,
+    summary: offlineComparisonSummary(metrics, moverData, filters, periodDays), moverData,
     chartTotals,
     charts,
+    fullCharts,
     departments: namedRows(ipdRevenueDepartments[0], ipdRevenueDepartments[1], "Department"),
     doctors: namedRows(ipdRevenueDoctors[0], ipdRevenueDoctors[1], "Doctor"),
     dischargeDepartments: namedRows(dischargeDepartments[0], dischargeDepartments[1], "Dept. Name"),
@@ -1222,6 +1543,7 @@ function offlineComparisonCountTrend(first, second, filters, kind, titleName) {
     return year * 12 + month;
   };
   const rangeDays = ranges.map(([start, end]) => dateNumber(end) - dateNumber(start) + 1);
+  const isConsultation = offlineConsultationMatcher([...first, ...second]);
   const monthly = mode === "Year" && (!filters.month || filters.month === "All Months");
   const longRange = mode === "Last Months" || (mode === "From-To" && Math.max(...rangeDays) > 62);
   const groupedFor = (rows, range) => {
@@ -1229,10 +1551,7 @@ function offlineComparisonCountTrend(first, second, filters, kind, titleName) {
     rows.forEach((row) => {
       const type = offlineField(row, "type");
       if (kind === "opd") {
-        if (!(
-          type === "OPD"
-          && String(offlineField(row, "serviceType") || "").toLowerCase() === "consultation"
-        )) return;
+        if (!isConsultation(row)) return;
       } else if (kind === "revenue" ? !["Discharge", "OPD"].includes(type) : type !== kind) return;
       const date = offlineEventDate(row);
       if (!date) return;
@@ -1241,6 +1560,8 @@ function offlineComparisonCountTrend(first, second, filters, kind, titleName) {
         key = ((Number(date.slice(5, 7)) - 4 + 12) % 12) + 1;
       } else if (longRange) {
         key = monthNumber(date) - monthNumber(range[0]) + 1;
+      } else if (mode === "Month") {
+        key = Number(date.slice(8, 10));
       } else {
         key = dateNumber(date) - dateNumber(range[0]) + 1;
       }
@@ -1253,6 +1574,7 @@ function offlineComparisonCountTrend(first, second, filters, kind, titleName) {
   const granularity = monthly || longRange ? "month" : "day";
   const length = monthly ? 12 : longRange
     ? Math.max(...ranges.map(([start, end]) => monthNumber(end) - monthNumber(start) + 1))
+    : mode === "Month" ? Math.max(...ranges.map(([, end]) => Number(end.slice(8, 10))))
     : Math.max(...rangeDays);
   const labels = Array.from({ length }, (_, index) => {
     const number = index + 1;

@@ -133,6 +133,54 @@ class UploadManagementTests(unittest.TestCase):
         self.assertEqual(unfiltered["filters"]["month"], [])
         self.assertEqual(unfiltered["filters"]["period"], [])
 
+    def test_hospital_csv_export_contains_rows_for_offline_opd_filters(self):
+        database.save_hospital_data(
+            pd.DataFrame([{
+                "DOA": "2025-03-14",
+                "Type": "OPD",
+                "Service Type": "Consultation",
+                "Service Name": "Consultation",
+                "Service Final Amount": 325,
+                "Dept. Name": "Medicine",
+                "Doctor Name": "Dr A",
+                "Panel Name": "Cash",
+                "UHID": "PRIVATE-UHID",
+            }]),
+            "NIMMS Hospital",
+            "nimms-opd.csv",
+            b"offline-opd-csv",
+        )
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), DashboardHandler)
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            connection = http.client.HTTPConnection(
+                "127.0.0.1", httpd.server_port, timeout=10
+            )
+            connection.request(
+                "GET",
+                "/api/export.csv?hospital=NIMMS%20Hospital",
+                headers={"Cookie": "session=test"},
+            )
+            response = connection.getresponse()
+            content_type = response.getheader("Content-Type")
+            rows = list(csv.DictReader(
+                StringIO(response.read().decode("utf-8-sig"))
+            ))
+            connection.close()
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            thread.join(timeout=5)
+
+        self.assertEqual(response.status, 200)
+        self.assertTrue(content_type.startswith("text/csv"))
+        self.assertEqual(rows[0]["Type"], "OPD")
+        self.assertEqual(rows[0]["DOA"], "2025-03-14")
+        self.assertEqual(rows[0]["Service Final Amount"], "325")
+        self.assertEqual(rows[0]["UHID"], "PRIVATE-UHID")
+
     def test_plausible_picker_dates_ignore_outliers_but_full_range_keeps_rows(self):
         shared = {
             "Month": "January",
@@ -204,6 +252,18 @@ class UploadManagementTests(unittest.TestCase):
         self.assertEqual(dashboard["kpis"]["revenue"], 650)
         self.assertEqual(dashboard["kpis"]["opd_revenue"], 350)
         self.assertAlmostEqual(dashboard["kpis"]["per_day_revenue"], 650 / 158)
+
+        march_dashboard = dashboard_service.get_dashboard({
+            "hospital": "Plausible Dates Hospital",
+            "month": ["March"],
+        })
+        self.assertEqual(march_dashboard["kpis"]["revenue"], 200)
+        self.assertAlmostEqual(march_dashboard["kpis"]["per_day_revenue"], 200 / 31)
+        insights = {
+            item["label"]: item["value"]
+            for item in march_dashboard["charts"]["insights"]["items"]
+        }
+        self.assertEqual(insights["Days daily target was met"], "0 of 31 days")
 
     def test_picker_date_window_uses_2000_through_today_plus_366_days(self):
         frame = pd.DataFrame({
@@ -847,14 +907,14 @@ class UploadManagementTests(unittest.TestCase):
         self.assertAlmostEqual(selected["kpis"]["target"], 50_000_000 * 5 / 31)
         self.assertAlmostEqual(
             selected["kpis"]["occupancy"],
-            0,
+            2 / (backend.TOTAL_BEDS * 5) * 100,
         )
         self.assertEqual(month_period["recordCount"], 1)
         self.assertAlmostEqual(
             month_period["kpis"]["target"], 50_000_000 * 10 / 31
         )
 
-    def test_occupancy_excludes_doa_dates_before_selected_range(self):
+    def test_occupancy_uses_reported_bed_days_for_discharge_records_in_range(self):
         rows = pd.DataFrame([
             {
                 "DOA": "2026-07-20",
@@ -924,7 +984,7 @@ class UploadManagementTests(unittest.TestCase):
         self.assertEqual(selected_range["kpis"]["bed_days"], 6)
         self.assertAlmostEqual(
             selected_range["kpis"]["occupancy"],
-            6 / backend.TOTAL_BEDS * 100,
+            6 / (backend.TOTAL_BEDS * 6) * 100,
         )
         self.assertEqual(full_range["recordCount"], 3)
         self.assertEqual(
@@ -934,7 +994,7 @@ class UploadManagementTests(unittest.TestCase):
         self.assertEqual(full_range["kpis"]["bed_days"], 6)
         self.assertAlmostEqual(
             full_range["kpis"]["occupancy"],
-            6 / (backend.TOTAL_BEDS * 2) * 100,
+            6 / (backend.TOTAL_BEDS * 18) * 100,
         )
 
     def test_multipart_upload_accepts_three_reports_and_hospital_field(self):

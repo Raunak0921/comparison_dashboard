@@ -26,9 +26,11 @@ import time
 import glob
 import logging
 from datetime import datetime, timedelta
+from io import BytesIO
 from pathlib import Path
 
 from dotenv import load_dotenv
+from openpyxl import Workbook
 from selenium import webdriver
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
@@ -82,15 +84,30 @@ DASHBOARD_APP_DIR = os.getenv(
 )
 HEADLESS = os.getenv("SCRAPER_HEADLESS", "1") == "1"
 
-# How far back each scheduled run should pull data. Adjust as needed.
-DAYS_BACK = 31  # TEMPORARY: widened for testing. Change back to 10 once confirmed working.
+# How far back each scheduled run should pull data. Set to 0 for today only.
+try:
+    DAYS_BACK = int(os.getenv("SCRAPER_DAYS_BACK", "31"))
+except ValueError as error:
+    raise ValueError("SCRAPER_DAYS_BACK must be a non-negative integer.") from error
+if DAYS_BACK < 0:
+    raise ValueError("SCRAPER_DAYS_BACK must be a non-negative integer.")
 IPD_VISIT_TYPES = ("IPD",)     # used for the Admission and Discharge reports
 SERVICE_VISIT_TYPES = ("OPD",)  # used for the Service report
+EMPTY_REPORT_HEADERS = {
+    "Admission": ["File Id", "UHID", "Doa", "Service Final Amt"],
+    "Discharge": ["File Id", "UHID", "Doa", "Dod", "Service Final Amt"],
+    "Service": ["Service Date", "Service Name", "Service Type", "Service Final Amt"],
+}
 
 # Waiting behaviour for large date ranges
 SEARCH_TIMEOUT = 600      # max seconds to wait for a search to finish (10 min)
 EXPORT_ATTEMPT_TIMEOUT = 120  # seconds to wait for the file after ONE Export click
-EXPORT_RETRIES = 3            # if no file appears, re-search + re-click Export this many times
+try:
+    EXPORT_RETRIES = int(os.getenv("SCRAPER_EXPORT_ATTEMPTS", "3"))
+except ValueError as error:
+    raise ValueError("SCRAPER_EXPORT_ATTEMPTS must be a positive integer.") from error
+if EXPORT_RETRIES < 1:
+    raise ValueError("SCRAPER_EXPORT_ATTEMPTS must be a positive integer.")
 NO_DATA_CONFIRM_SECS = 5  # "No Data." must persist this long to be believed
 
 # These are set for each hospital immediately before that hospital's run.
@@ -203,31 +220,170 @@ def set_flatpickr_date(driver, field_name, date_str, date_format):
     time.sleep(0.3)
 
 
-def select_visit_type(driver, desired_types=("IPD",)):
-    """Clears whatever is selected in the 'visit type' multiselect, then checks
-    only the box(es) you want."""
+def _normalize_visit_type(value):
+    return " ".join(str(value).split()).casefold()
+
+
+def _validate_visit_type_selection(selected_types, desired_types):
+    selected = {_normalize_visit_type(value) for value in selected_types}
+    desired = {_normalize_visit_type(value) for value in desired_types}
+    if selected != desired:
+        raise RuntimeError(
+            "Visit type selection did not match the requested types "
+            f"(requested {sorted(desired_types)}, selected {sorted(selected_types)}); "
+            "refusing to export."
+        )
+
+
+def _visit_type_option_label(option):
+    return _normalize_visit_type(option.find_element(By.TAG_NAME, "div").text)
+
+
+def _visit_type_option_selected(option):
+    checkboxes = option.find_elements(By.CSS_SELECTOR, 'input[type="checkbox"]')
+    if not checkboxes:
+        raise RuntimeError("Could not verify a visit type checkbox state.")
+    return checkboxes[0].is_selected()
+
+
+def _empty_report_workbook(report_name):
+    headers = EMPTY_REPORT_HEADERS.get(report_name)
+    if headers is None:
+        raise ValueError(f"Unsupported report name: {report_name}.")
+    workbook = Workbook()
+    worksheet = workbook.active
+    worksheet.append(headers)
+    output = BytesIO()
+    workbook.save(output)
+    workbook.close()
+    return output.getvalue()
+
+
+def _save_empty_report(report_name):
+    timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    path = Path(SAVE_FOLDER) / f"{report_name}_{timestamp}.xlsx"
+    path.write_bytes(_empty_report_workbook(report_name))
+    logging.info("No data; saved an empty %s report marker: %s", report_name, path)
+    return path
+
+
+def select_visit_type(driver, desired_types=("IPD",), *, clear_select_all=False):
+    """Selects and verifies only the requested visit types."""
+    desired_types = tuple(desired_types)
+    if not desired_types or any(not _normalize_visit_type(value) for value in desired_types):
+        raise ValueError("At least one valid visit type must be selected.")
     container = driver.find_element(By.CSS_SELECTOR, 'ng-multiselect-dropdown[name="visit_type"]')
 
-    while True:
-        removes = container.find_elements(By.CSS_SELECTOR, ".selected-item a")
-        if not removes:
-            break
-        driver.execute_script("arguments[0].click();", removes[0])
-        time.sleep(0.2)
+    if not clear_select_all:
+        selected_items = container.find_elements(By.CSS_SELECTOR, ".selected-item a")
+        for _ in range(len(selected_items) + 1):
+            removes = container.find_elements(By.CSS_SELECTOR, ".selected-item a")
+            if not removes:
+                break
+            previous_count = len(removes)
+            driver.execute_script("arguments[0].click();", removes[0])
+            time.sleep(0.2)
+            if len(container.find_elements(By.CSS_SELECTOR, ".selected-item a")) >= previous_count:
+                raise RuntimeError("Could not clear the existing visit type selection.")
+        else:
+            raise RuntimeError("Could not clear the existing visit type selection.")
+
+        container.find_element(By.CSS_SELECTOR, ".dropdown-btn").click()
+        time.sleep(0.3)
+        for visit_type in desired_types:
+            wanted = _normalize_visit_type(visit_type)
+            item = next(
+                (
+                    li
+                    for li in container.find_elements(
+                        By.CSS_SELECTOR,
+                        ".dropdown-list .item2 li.multiselect-item-checkbox",
+                    )
+                    if _visit_type_option_label(li) == wanted
+                ),
+                None,
+            )
+            if item is None:
+                raise RuntimeError(
+                    f"Visit type {visit_type!r} is not available in the report filter."
+                )
+            driver.execute_script("arguments[0].click();", item)
+            time.sleep(0.2)
+
+        container.find_element(By.CSS_SELECTOR, ".dropdown-btn").click()
+        time.sleep(0.3)
+        selected_types = driver.execute_script(
+            """
+            return Array.from(arguments[0].querySelectorAll(".selected-item"))
+              .map(function (item) {
+                var copy = item.cloneNode(true);
+                copy.querySelectorAll("a, button").forEach(function (control) {
+                  control.remove();
+                });
+                return copy.textContent.trim();
+              });
+            """,
+            container,
+        )
+        _validate_visit_type_selection(selected_types, desired_types)
+        logging.info("Verified report visit type selection: %s", selected_types)
+        return
 
     container.find_element(By.CSS_SELECTOR, ".dropdown-btn").click()
     time.sleep(0.3)
 
-    for visit_type in desired_types:
-        items = container.find_elements(By.CSS_SELECTOR, ".dropdown-list .item2 li.multiselect-item-checkbox")
-        for li in items:
-            label = li.find_element(By.TAG_NAME, "div").text.strip()
-            if label == visit_type:
-                driver.execute_script("arguments[0].click();", li)
-                time.sleep(0.2)
-                break
+    all_selector = ".dropdown-list .item1 li.multiselect-item-checkbox"
+    types_selector = ".dropdown-list .item2 li.multiselect-item-checkbox"
+    all_controls = container.find_elements(By.CSS_SELECTOR, all_selector)
+    type_items = container.find_elements(By.CSS_SELECTOR, types_selector)
+    if not type_items:
+        raise RuntimeError("No visit type options are available in the report filter.")
+
+    desired = {_normalize_visit_type(value) for value in desired_types}
+    available = {_visit_type_option_label(item) for item in type_items}
+    missing = desired - available
+    if missing:
+        raise RuntimeError(
+            "Visit type(s) not available in the report filter: "
+            + ", ".join(sorted(missing))
+        )
+
+    def find_type_item(label):
+        return next(
+            item
+            for item in container.find_elements(By.CSS_SELECTOR, types_selector)
+            if _visit_type_option_label(item) == label
+        )
+
+    for control in all_controls:
+        label = _visit_type_option_label(control)
+        if label in {"all", "select all"} and _visit_type_option_selected(control):
+            driver.execute_script("arguments[0].click();", control)
+            time.sleep(0.2)
+
+    for label in sorted(available):
+        item = find_type_item(label)
+        should_be_selected = label in desired
+        if _visit_type_option_selected(item) != should_be_selected:
+            driver.execute_script("arguments[0].click();", item)
+            time.sleep(0.2)
+
+    selected_types = [
+        _visit_type_option_label(item)
+        for item in container.find_elements(By.CSS_SELECTOR, types_selector)
+        if _visit_type_option_selected(item)
+    ]
+    for control in container.find_elements(By.CSS_SELECTOR, all_selector):
+        if (
+            _visit_type_option_label(control) in {"all", "select all"}
+            and _visit_type_option_selected(control)
+        ):
+            selected_types.append(_visit_type_option_label(control))
+    _validate_visit_type_selection(selected_types, desired_types)
 
     container.find_element(By.CSS_SELECTOR, ".dropdown-btn").click()
+    time.sleep(0.3)
+    logging.info("Verified report visit type selection: %s", selected_types)
 
 
 def count_data_rows(driver):
@@ -397,19 +553,33 @@ def rename_download(filepath, report_name):
     return new_path
 
 
-def run_report(driver, wait, report_url, report_name, date_from, date_to, visit_types):
+def run_report(
+    driver,
+    wait,
+    report_url,
+    report_name,
+    date_from,
+    date_to,
+    visit_types,
+    *,
+    clear_select_all=False,
+):
     driver.get(report_url)
     time.sleep(1.5)  # let the Angular page finish rendering
 
     set_flatpickr_date(driver, "start_date", date_from, "Y-m-d H:i")
     set_flatpickr_date(driver, "end_date", date_to, "Y-m-d H:i:S")
-    select_visit_type(driver, visit_types)
+    select_visit_type(driver, visit_types, clear_select_all=clear_select_all)
 
     has_data = click_search(driver, wait)
     print(f"{report_name}: has_data -> {has_data}")
 
     if not has_data:
-        msg = f"{report_name}: no data found for {date_from} to {date_to} — skipping export."
+        marker = _save_empty_report(report_name)
+        msg = (
+            f"{report_name}: no data found for {date_from} to {date_to}; "
+            f"recorded an empty report at {marker}."
+        )
         logging.info(msg)
         print(msg)
         return
@@ -442,7 +612,16 @@ def run_hospital(hospital_name):
         driver = start_driver()
         wait = WebDriverWait(driver, 15)
         login(driver, wait)
-        run_report(driver, wait, ADMISSION_URL, "Admission", date_from, date_to, IPD_VISIT_TYPES)
+        run_report(
+            driver,
+            wait,
+            ADMISSION_URL,
+            "Admission",
+            date_from,
+            date_to,
+            IPD_VISIT_TYPES,
+            clear_select_all=(hospital_name == "NIMMS Hospital"),
+        )
         run_report(driver, wait, DISCHARGE_URL, "Discharge", date_from, date_to, IPD_VISIT_TYPES)
         run_report(driver, wait, SERVICE_URL, "Service", date_from, date_to, SERVICE_VISIT_TYPES)
     except Exception:

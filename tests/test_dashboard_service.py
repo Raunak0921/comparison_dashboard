@@ -162,6 +162,22 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertIn("occupancy", result["kpis"])
         self.assertGreaterEqual(result["kpis"]["occupancy"], 0)
 
+    def test_dashboard_occupancy_uses_156_surya_beds(self):
+        metrics = backend.calculate_dashboard_metrics(
+            pd.DataFrame([{
+                "Type": "Discharge",
+                "Service Final Amount": 0,
+                "Cash Due": 0,
+                "Credit Due": 0,
+                "Bed Days": 156,
+            }]),
+            "Surya Hospital",
+            "2025-01-01",
+            "2025-01-01",
+        )
+
+        self.assertEqual(metrics["occupancy"], 100)
+
     def test_dashboard_selected_days_can_use_full_doa_span_without_selected_range(self):
         frame = pd.DataFrame([
             {"Type": "Admission", "DOA": "01/01/2025"},
@@ -274,7 +290,7 @@ class WebDashboardServiceTests(unittest.TestCase):
                 "Top earning department",
                 "Top earning doctor",
                 "Top paying panel",
-                "Payment still pending",
+                "Credit due pending",
                 "OPD gross amount",
                 "OPD final amount (received)",
                 "OPD discount / concession",
@@ -307,6 +323,27 @@ class WebDashboardServiceTests(unittest.TestCase):
                 {"value": 2025, "label": "2025-26"},
             ],
         )
+
+    def test_date_options_ignore_isolated_event_dates(self):
+        frame = pd.DataFrame({
+            "__comparison_event_date": pd.to_datetime([
+                "2022-07-24",
+                "2024-01-01",
+                "2024-01-02",
+                "2024-04-01",
+            ]),
+        })
+
+        options = dashboard_service._date_picker_options(frame, today="2024-04-01")
+
+        self.assertEqual(
+            options["financialYears"],
+            [
+                {"value": 2023, "label": "2023-24"},
+                {"value": 2024, "label": "2024-25"},
+            ],
+        )
+        self.assertEqual(options["dateRange"]["start"], "2024-01-01")
 
     def test_comparison_year_ranges_use_april_to_march_and_month_scope(self):
         filters = {
@@ -638,6 +675,7 @@ class WebDashboardServiceTests(unittest.TestCase):
             "end": "2026-01-09",
         })
         self.assertNotIn("records", result)
+        self.assertNotIn("offlineRecords", result)
         self.assertEqual(result["charts"]["monthlyRevenue"], [
             {"label": "2025-01", "value": 650.0},
         ])
@@ -652,6 +690,25 @@ class WebDashboardServiceTests(unittest.TestCase):
                 self.assertEqual(
                     sum(row["services"] for row in result["charts"][key]), 3
                 )
+
+        offline = dashboard_service.get_opd_services({
+            "hospital": "All Hospitals",
+            "includeRecords": "true",
+        })
+        offline_records = offline["offlineRecords"]
+        self.assertEqual(len(offline_records), 4)
+        self.assertEqual(
+            len({row["patientId"] for row in offline_records if row["patientId"]}),
+            3,
+        )
+        self.assertTrue(all("UHID" not in row for row in offline_records))
+
+    def test_opd_services_offline_records_require_all_hospitals_and_dates(self):
+        with self.assertRaisesRegex(ValueError, "must include all hospitals and dates"):
+            dashboard_service.get_opd_services({
+                "hospital": "Surya Hospital",
+                "includeRecords": "true",
+            })
 
     def test_opd_services_rejects_incomplete_date_range(self):
         with self.assertRaisesRegex(ValueError, "Both range start and end dates"):
@@ -854,7 +911,7 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertIn('window.addEventListener("beforeprint", updatePrintContext)', text)
         self.assertIn(".comparison-controls .comparison-filter-grid", text)
         self.assertIn(
-            ".comparison-compact-chart .comparison-column-value { display: flex; }",
+            ".comparison-compact-chart .comparison-chart-amount { display: none; }",
             text,
         )
         self.assertNotIn("Total revenue: ", text)
@@ -1014,15 +1071,20 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertEqual(insights_by_label["Revenue from IPD vs OPD"], "IPD 71% · OPD 29%")
         self.assertEqual(
             insights_by_label["Top earning department"],
-            "Medicine · ₹1,000 (100% of IPD revenue)",
-        )
-        self.assertEqual(insights_by_label["Payment still pending"], "₹200 (17% of IPD billing)")
-        self.assertEqual(insights_by_label["OPD gross amount"], "₹500")
-        self.assertEqual(
-            insights_by_label["OPD final amount (received)"], "₹400 (80% of gross)"
+            "Medicine · ₹0.0001 Cr (100% of IPD revenue)",
         )
         self.assertEqual(
-            insights_by_label["OPD discount / concession"], "₹100 (20% of gross)"
+            insights_by_label["Credit due pending"],
+            "₹0.00002 Cr (17% of IPD billing)",
+        )
+        self.assertEqual(insights_by_label["OPD gross amount"], "₹0.00005 Cr")
+        self.assertEqual(
+            insights_by_label["OPD final amount (received)"],
+            "₹0.00004 Cr (80% of gross)",
+        )
+        self.assertEqual(
+            insights_by_label["OPD discount / concession"],
+            "₹0.00001 Cr (20% of gross)",
         )
 
     def test_revenue_insights_read_gross_amount_aliases(self):
@@ -1051,17 +1113,19 @@ class WebDashboardServiceTests(unittest.TestCase):
                 }
 
                 self.assertEqual(
-                    insights_by_label["Payment still pending"],
-                    "₹200 (17% of IPD billing)",
+                    insights_by_label["Credit due pending"],
+                    "₹0.00002 Cr (17% of IPD billing)",
                 )
-                self.assertEqual(insights_by_label["OPD gross amount"], "₹800")
+                self.assertEqual(
+                    insights_by_label["OPD gross amount"], "₹0.00008 Cr"
+                )
                 self.assertEqual(
                     insights_by_label["OPD final amount (received)"],
-                    "₹600 (75% of gross)",
+                    "₹0.00006 Cr (75% of gross)",
                 )
                 self.assertEqual(
                     insights_by_label["OPD discount / concession"],
-                    "₹200 (25% of gross)",
+                    "₹0.00002 Cr (25% of gross)",
                 )
 
     def test_comparison_returns_period_kpis_and_department_rows(self):
@@ -1321,6 +1385,59 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertEqual(result["summary"]["ipdRevenue"], [2000, 1000])
         self.assertEqual(result["summary"]["opdRevenue"], [500, 250])
 
+    def test_all_hospitals_charts_include_series_for_every_hospital(self):
+        for hospital, amount in (
+            ("Alpha Hospital", 500),
+            ("Beta Hospital", 750),
+            ("Gamma Hospital", 1000),
+        ):
+            rows = self.rows_2025.copy()
+            rows["Service Final Amount"] = amount
+            database.save_hospital_data(
+                rows,
+                hospital,
+                f"{hospital.lower().replace(' ', '-')}.xlsx",
+                hospital.encode(),
+            )
+
+        result = dashboard_service.get_comparison({
+            "hospital": "All Hospitals",
+            "filters": {
+                "compareBy": "Year",
+                "year1": "2024",
+                "month": "All Months",
+            },
+        })
+
+        self.assertTrue(result["hasData"])
+        self.assertEqual(len(result["labels"]), 4)
+        expected_series = ["first", "second", "third", "period4"]
+        for chart_name, rows in result["charts"].items():
+            with self.subTest(chart=chart_name):
+                self.assertTrue(
+                    all(all(key in row for key in expected_series) for row in rows)
+                )
+        self.assertTrue(
+            any(
+                row["period4"] > 0
+                for row in result["charts"]["dischargeDepartments"]
+            )
+        )
+        self.assertTrue(
+            all(
+                all(key in row for key in expected_series)
+                for rows in result["fullCharts"].values()
+                for row in rows
+            )
+        )
+        self.assertTrue(
+            all(
+                all(key in row for key in expected_series)
+                for trend in result["trends"].values()
+                for row in trend["rows"]
+            )
+        )
+
     def test_comparison_includes_populated_trend_series(self):
         result = dashboard_service.get_comparison({
             "hospital": "Surya Hospital",
@@ -1353,7 +1470,9 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertEqual(result["summary"]["ipdDischargeEffect"], 0)
         self.assertEqual(result["summary"]["ipdBillPerDischargeEffect"], 1000)
         self.assertEqual(result["summary"]["creditDue"], [100, 50])
-        self.assertEqual(result["summary"]["collectionRate"], [90, 97.5])
+        self.assertEqual(result["summary"]["cashDue"], [200, 100])
+        self.assertEqual(result["summary"]["collected"], [700, 1850])
+        self.assertEqual(result["summary"]["collectionRate"], [70, 92.5])
         self.assertEqual(result["departments"][0]["Department"], "Medicine Team")
         self.assertEqual(result["chartTotals"]["ipdRevenueDepartments"], [1000, 2000])
         self.assertEqual(result["chartTotals"]["dischargeDepartments"], [1, 1])
@@ -1975,6 +2094,18 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertEqual(result["labels"], backend.PERIOD_OPTIONS)
         revenue = next(metric for metric in result["metrics"] if metric["label"] == "IPD revenue")
         self.assertEqual(revenue["values"], [2000, 1500, 2500])
+        total_revenue = next(
+            metric for metric in result["metrics"]
+            if metric["label"] == "Revenue"
+        )
+        self.assertEqual(
+            result["summary"]["totalRevenue"],
+            [total_revenue["values"][0], total_revenue["values"][-1]],
+        )
+        self.assertEqual(
+            result["summary"]["periodDays"],
+            [10, 11],
+        )
         occupancy = next(
             metric for metric in result["metrics"]
             if metric["label"] == "Occupancy"

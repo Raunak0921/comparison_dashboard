@@ -6,12 +6,12 @@
   <meta name="theme-color" content="#102f49">
   <title>OPD Services - Vedansh Medicare</title>
   <link rel="stylesheet" href="/opd-services/styles.css">
-  <script src="/opd-services/app.js" defer></script>
+  <script src="/opd-services/app.js?v=offline-filters-3" defer></script>
 </head>
 <body>
   <header class="topbar">
     <a class="brand" href="/" aria-label="Return to dashboard modules">
-      <span class="brand-mark" aria-hidden="true">O</span>
+      <img class="brand-mark" src="/assets/vedansh-logo.png" alt="Vedansh Medicare">
       <span class="brand-copy">
         <span class="brand-kicker">VEDANSH MEDICARE</span>
         <strong>OPD Services</strong>
@@ -25,7 +25,10 @@
       <span>DATA RANGE</span>
       <strong id="dataRange">Loading OPD data…</strong>
     </div>
-    <button class="button button-secondary" id="refreshButton" type="button">Refresh data</button>
+    <div class="topbar-actions">
+      <button class="button button-secondary" id="refreshButton" type="button">Refresh data</button>
+      <button class="button button-secondary" id="downloadDashboardButton" type="button" title="Download an interactive dashboard for offline use">Download</button>
+    </div>
   </header>
 
   <main class="page">

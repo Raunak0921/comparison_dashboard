@@ -41,9 +41,14 @@
     const day = Math.min(date.getUTCDate(), new Date(Date.UTC(year, month + 1, 0)).getUTCDate());
     return dateInput(new Date(Date.UTC(year, month, day)));
   };
-  const money = value => new Intl.NumberFormat("en-IN", {
-    style: "currency", currency: "INR", minimumFractionDigits: 0, maximumFractionDigits: 2,
-  }).format(Number(value) || 0);
+  const money = value => {
+    const amountInCrores = (Number(value) || 0) / 10000000;
+    return new Intl.NumberFormat("en-IN", {
+      style: "currency",
+      currency: "INR",
+      maximumFractionDigits: 7,
+    }).format(amountInCrores) + " Cr";
+  };
   const hasPendingAmounts = value => Number(value?.sales_rows) > 0 &&
     Number(value?.cash_due_rows) >= Number(value.sales_rows) &&
     Number(value?.credit_due_rows) >= Number(value.sales_rows);
@@ -1093,9 +1098,7 @@
   }
 
   function compactMoney(value) {
-    return new Intl.NumberFormat("en-IN", {
-      style: "currency", currency: "INR", notation: "compact", maximumFractionDigits: 1,
-    }).format(Number(value) || 0);
+    return money(value);
   }
 
   function monthKeys(range) {
@@ -1389,63 +1392,43 @@
     const button = byId("downloadHtmlButton");
     button.disabled = true;
     try {
-      const [dataResponse, styleResponse] = await Promise.all([
-        fetch("/pharmacy-api/export-data"),
-        fetch("/pharmacy/styles.css"),
+      const fetchFirstAvailable = async paths => {
+        for (const path of paths) {
+          const response = await fetch(path);
+          if (response.status !== 404) return response;
+        }
+        throw new Error("Dashboard export resources were not found on this server.");
+      };
+      const [dataResponse, styleResponse, logoResponse] = await Promise.all([
+        fetchFirstAvailable(["/pharmacy-api/export-data", "/api/export-data"]),
+        fetchFirstAvailable(["/pharmacy/styles.css", "/styles.css"]),
+        fetchFirstAvailable(["/assets/vedansh-logo.png"]),
       ]);
-      let data;
-      if (dataResponse.ok) {
-        data = await dataResponse.json();
-      } else if (dataResponse.status === 404) {
-        const pharmacies = hospitals.flatMap(hospital =>
-          pharmacyOptions(hospital).map(pharmacy => ({hospital, pharmacy}))
-        );
-        const exports = await Promise.all(pharmacies.map(async ({hospital, pharmacy}) => {
-          const params = new URLSearchParams({
-            start: "1900-01-01",
-            end: "2099-12-31",
-            compare_start: "1899-01-01",
-            compare_end: "2098-12-31",
-            hospital,
-            pharmacy,
-          });
-          const summaryResponse = await fetch(`/pharmacy-api/summary?${params}`);
-          const summary = await summaryResponse.json();
-          if (!summaryResponse.ok) {
-            throw new Error(summary.error || "Dashboard export data could not be prepared.");
-          }
-          return summary.trend.map(point => ({...point, hospital, pharmacy}));
-        }));
-        const monthly = exports.flat();
-        data = {
-          hospitals,
-          pharmacies: Object.fromEntries(hospitals.map(hospital => [
-            hospital,
-            pharmacyOptions(hospital),
-          ])),
-          monthly,
-          daily: monthly.map(point => ({
-            ...point,
-            date: `${point.month}-01`,
-            sales_rows: Number(point.sales) ? 1 : 0,
-            collection_rows: Number(point.collection) ? 1 : 0,
-            purchase_rows: Number(point.purchase) ? 1 : 0,
-            cash_due_rows: Number(point.cash_due_rows) || 0,
-            credit_due_rows: Number(point.credit_due_rows) || 0,
-          })),
-          granularity: "month",
-        };
-      } else {
+      if (!dataResponse.ok) {
         const result = await dataResponse.json();
         throw new Error(result.error || "Dashboard export data could not be prepared.");
       }
-      if (!Array.isArray(data.daily)) {
-        throw new Error("Dashboard export data is missing its daily totals.");
+      const data = await dataResponse.json();
+      if (!Array.isArray(data.daily) || !Array.isArray(data.monthly)
+        || !Array.isArray(data.suppliers)) {
+        throw new Error("Dashboard export data is incomplete; daily, monthly, and supplier totals are required.");
       }
       if (!styleResponse.ok) {
         throw new Error("Dashboard styles could not be loaded for the export.");
       }
       const stylesheet = await styleResponse.text();
+      if (!logoResponse.ok) {
+        throw new Error("Dashboard logo could not be loaded for the export.");
+      }
+      const logoBlob = await logoResponse.blob();
+      const logoDataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.addEventListener("load", () => resolve(reader.result));
+        reader.addEventListener("error", () => reject(
+          reader.error || new Error("Dashboard logo could not be prepared for the export."),
+        ));
+        reader.readAsDataURL(logoBlob);
+      });
       const state = appliedDashboardState || {
         ...currentRange(),
         hospital: byId("hospitalFilter").value,
@@ -1461,6 +1444,9 @@
       const dashboard = document.createElement("main");
       dashboard.className = "page";
       const header = document.querySelector(".topbar").cloneNode(true);
+      const brandMark = header.querySelector(".brand-mark");
+      if (!brandMark) throw new Error("Dashboard logo is missing from the header.");
+      brandMark.src = logoDataUrl;
       const moduleNav = header.querySelector(".module-nav");
       if (!moduleNav) throw new Error("Dashboard module navigation could not be included in the export.");
       moduleNav.querySelector(".module-home-tab")?.remove();
@@ -1537,9 +1523,14 @@
   const types = ["sales", "collection", "purchase"];
   const labels = {sales: "Sales revenue", collection: "Collection revenue", purchase: "Purchase value"};
   const $ = id => document.getElementById(id);
-  const money = value => new Intl.NumberFormat("en-IN", {
-    style: "currency", currency: "INR", minimumFractionDigits: 0, maximumFractionDigits: 2,
-  }).format(Number(value) || 0);
+  const money = value => {
+    const amountInCrores = (Number(value) || 0) / 10000000;
+    return new Intl.NumberFormat("en-IN", {
+      style: "currency",
+      currency: "INR",
+      maximumFractionDigits: 7,
+    }).format(amountInCrores) + " Cr";
+  };
   const hasPendingAmounts = value => Number(value && value.sales_rows) > 0 &&
     Number(value.cash_due_rows) >= Number(value.sales_rows) &&
     Number(value.credit_due_rows) >= Number(value.sales_rows);
@@ -2541,9 +2532,7 @@
   }
 
   function compactMoney(value) {
-    return new Intl.NumberFormat("en-IN", {
-      style: "currency", currency: "INR", notation: "compact", maximumFractionDigits: 1,
-    }).format(Number(value) || 0);
+    return money(value);
   }
 
   function monthKeys(range) {

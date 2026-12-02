@@ -9,6 +9,7 @@ from functools import lru_cache
 import json
 import re
 import threading
+import uuid
 import zlib
 from pathlib import Path
 
@@ -354,10 +355,23 @@ def _plausible_event_dates(frame, today=None):
         pd.Timestamp.today().normalize()
         if today is None else pd.Timestamp(today).normalize()
     )
-    return dates.loc[
+    dates = dates.loc[
         dates.dt.year.ge(2000)
         & dates.le(reference_date + pd.Timedelta(days=366))
     ]
+    distinct_dates = dates.dt.normalize().drop_duplicates().sort_values()
+    supported_dates = set()
+    previous_date = None
+    for current_date in distinct_dates:
+        if (
+            previous_date is not None
+            and current_date - previous_date <= pd.Timedelta(days=366)
+        ):
+            supported_dates.update((previous_date, current_date))
+        previous_date = current_date
+    if supported_dates:
+        dates = dates.loc[dates.dt.normalize().isin(supported_dates)]
+    return dates
 
 
 def _financial_year_options(dates):
@@ -744,7 +758,7 @@ def _sum_records(rows, column):
 
 def _dashboard_charts(frame, kpis, month_filter, monthly_target=None,
                       target_by_period=None, period_filter=(),
-                      yearly_trends=False):
+                      yearly_trends=False, selected_days=None):
     trend_rows = backend.daily_revenue(frame)
     granularity = (
         "yearly" if yearly_trends else
@@ -892,7 +906,9 @@ def _dashboard_charts(frame, kpis, month_filter, monthly_target=None,
     return {
         **charts,
         "insights": backend.insights(
-            frame, monthly_target=monthly_target or backend.DEFAULT_TARGET
+            frame,
+            monthly_target=monthly_target or backend.DEFAULT_TARGET,
+            selected_days=selected_days,
         ),
         "granularity": granularity,
         "dischargeCount": len(discharges),
@@ -1123,7 +1139,7 @@ def get_opd_services(query):
     service_types = grouped_revenue("Service Type")
     services = grouped_revenue("Service Name")
 
-    return _json_value({
+    result = {
         "hasData": not hospital_opd.empty,
         "hospital": selected_hospital,
         "hospitals": hospitals,
@@ -1148,7 +1164,57 @@ def get_opd_services(query):
             "byDepartment": grouped_dimensions("Dept. Name"),
             "byPanel": grouped_dimensions("Panel Name"),
         },
-    })
+    }
+
+    if str(query.get("includeRecords") or "").casefold() in ("1", "true", "yes"):
+        if selected_hospital != "All Hospitals" or start_date or end_date:
+            raise ValueError(
+                "Offline dashboard data must include all hospitals and dates."
+            )
+
+        all_event_dates = backend.comparison_event_dates(all_opd)
+        all_plausible_dates = (
+            all_event_dates.notna()
+            & all_event_dates.dt.year.ge(2000)
+            & all_event_dates.le(latest_plausible_date)
+        )
+        export_rows = all_opd.loc[all_plausible_dates].copy()
+        export_rows["_opd_event_date"] = all_event_dates.loc[
+            all_plausible_dates
+        ].to_numpy()
+        export_amounts = backend.service_final_amounts(export_rows).to_numpy()
+        patient_tokens = {}
+        offline_records = []
+
+        def value(row, column):
+            item = row.get(column)
+            return "" if pd.isna(item) else str(item).strip()
+
+        for position, (_, row) in enumerate(export_rows.iterrows()):
+            hospital = value(row, "hospital_name")
+            uhid = value(row, "UHID")
+            patient_id = None
+            if uhid:
+                patient_key = (hospital, uhid)
+                if patient_key not in patient_tokens:
+                    patient_tokens[patient_key] = uuid.uuid4().hex
+                patient_id = patient_tokens[patient_key]
+
+            amount = export_amounts[position]
+            offline_records.append({
+                "date": row["_opd_event_date"].strftime("%Y-%m-%d"),
+                "hospital": hospital,
+                "amount": 0 if pd.isna(amount) else float(amount),
+                "serviceType": value(row, "Service Type"),
+                "serviceName": value(row, "Service Name"),
+                "doctor": value(row, "Doctor Name"),
+                "department": value(row, "Dept. Name"),
+                "panel": value(row, "Panel Name"),
+                "patientId": patient_id,
+            })
+        result["offlineRecords"] = offline_records
+
+    return _json_value(result)
 
 
 @lru_cache(maxsize=16)
@@ -1235,6 +1301,14 @@ def _get_dashboard_cached(
         selected_start,
         selected_end,
     )
+    selected_days = (
+        _dashboard_selected_days(
+            filtered, months, periods, selected_start, selected_end
+        )
+        if selected_start is not None and selected_end is not None
+        else 0
+    )
+    kpis["per_day_revenue"] = kpis["revenue"] / selected_days if selected_days else 0
     monthly_target = backend.monthly_revenue_target(hospital_name)
     if not start_date and min_date is None:
         target_by_period = dict.fromkeys(backend.PERIOD_OPTIONS, 0.0)
@@ -1298,6 +1372,7 @@ def _get_dashboard_cached(
             monthly_target=monthly_target,
             target_by_period=target_by_period,
             period_filter=periods,
+            selected_days=selected_days,
             yearly_trends=(
                 not selected_dataset
                 and not start_date
@@ -1474,6 +1549,7 @@ def _comparison_summary_data(metrics, mover_data, period_days):
     ipd_revenue = endpoints(values_for("IPD revenue"))
     opd_revenue = endpoints(values_for("OPD revenue"))
     discharges = endpoints(values_for("Discharges"))
+    cash_due = endpoints(values_for("Cash due"))
     credit_due = endpoints(values_for("Credit due"))
     average_ipd = tuple(
         revenue / count if count else 0
@@ -1487,8 +1563,8 @@ def _comparison_summary_data(metrics, mover_data, period_days):
         bill_effect = 0
 
     collected = tuple(
-        max(0, revenue - due)
-        for revenue, due in zip(ipd_revenue, credit_due)
+        max(0, revenue - cash - credit)
+        for revenue, cash, credit in zip(ipd_revenue, cash_due, credit_due)
     )
     collection_rates = tuple(
         amount / revenue * 100 if revenue else 0
@@ -1526,6 +1602,7 @@ def _comparison_summary_data(metrics, mover_data, period_days):
         "averageIpdRevenuePerDischarge": list(average_ipd),
         "ipdDischargeEffect": discharge_effect,
         "ipdBillPerDischargeEffect": bill_effect,
+        "cashDue": list(cash_due),
         "creditDue": list(credit_due),
         "collected": list(collected),
         "collectionRate": list(collection_rates),
@@ -2085,6 +2162,11 @@ def _hospital_comparison_result(scoped, filters, version):
         }
 
     labels = [hospital for hospital, _ in results]
+    series_keys = [
+        ("first", "second", "third")[index]
+        if index < 3 else f"period{index + 1}"
+        for index in range(len(labels))
+    ]
     base_result = results[0][1]
     metrics = []
     for index, metric in enumerate(base_result.get("metrics", [])):
@@ -2131,8 +2213,7 @@ def _hospital_comparison_result(scoped, filters, version):
                 },
                 **{
                     key: values[index]
-                    for index, key in enumerate(("first", "second", "third"))
-                    if index < len(labels)
+                    for index, key in enumerate(series_keys)
                 },
             }
             if len(values) >= 2:
@@ -2156,8 +2237,7 @@ def _hospital_comparison_result(scoped, filters, version):
                 for index, hospital in enumerate(labels)
             }, **{
                 key: values[index]
-                for index, key in enumerate(("first", "second", "third"))
-                if index < len(labels)
+                for index, key in enumerate(series_keys)
             }, "Change": backend.comparison_change(
                 values[-1], values[0]
             ) if len(values) >= 2 else 0}
@@ -2238,8 +2318,7 @@ def _hospital_comparison_result(scoped, filters, version):
                     for index, hospital in enumerate(labels)
                 }, **{
                     key: values[index]
-                    for index, key in enumerate(("first", "second", "third"))
-                    if index < len(labels)
+                    for index, key in enumerate(series_keys)
                 }}
                 for label, values in merged_rows.items()
             ],
@@ -2275,8 +2354,7 @@ def _hospital_comparison_result(scoped, filters, version):
                         (metric["values"][index] for metric in metrics if metric["label"] == "Revenue"),
                         0,
                     )
-                    for index, key in enumerate(("first", "second", "third"))
-                    if index < len(labels)
+                    for index, key in enumerate(series_keys)
                 },
             }],
             "totals": [
@@ -2297,8 +2375,10 @@ def _hospital_comparison_result(scoped, filters, version):
                         for label in labels
                         if label in row
                     },
-                    "first": row.get("first", 0),
-                    "second": row.get("second", 0),
+                    **{
+                        key: row.get(key, 0)
+                        for key in series_keys
+                    },
                 }
                 for row in merge_named("services", "Service")
             ],
@@ -2939,7 +3019,7 @@ def _get_comparison_cached(selected_hospital, serialized_filters, version):
     if selected_hospital == "NIMMS Hospital":
         beds = 50
     elif selected_hospital == "All Hospitals":
-        beds = 205
+        beds = 206
     else:
         beds = backend.TOTAL_BEDS
     monthly_target = backend.monthly_revenue_target(selected_hospital)
@@ -2963,11 +3043,20 @@ def _get_comparison_cached(selected_hospital, serialized_filters, version):
     right_kpis = backend.calculate_kpis(
         second, beds, right_target, right_range[0], right_range[1]
     )
+    comparison_period_days = _comparison_period_days(filters, [first, second])
     left_charts = _dashboard_charts(
-        first, left_kpis, filters.get("month"), monthly_target
+        first,
+        left_kpis,
+        filters.get("month"),
+        monthly_target,
+        selected_days=comparison_period_days[0],
     )
     right_charts = _dashboard_charts(
-        second, right_kpis, filters.get("month"), monthly_target
+        second,
+        right_kpis,
+        filters.get("month"),
+        monthly_target,
+        selected_days=comparison_period_days[1],
     )
 
     left_dept = backend.ipd_revenue_breakdown(first)["department"]
@@ -3018,7 +3107,7 @@ def _get_comparison_cached(selected_hospital, serialized_filters, version):
                 result_column, ascending=False, key=lambda values: pd.to_numeric(values, errors="coerce")
             )
     comparison_metrics = _comparison_metric_rows(
-        left_kpis, right_kpis, _comparison_period_days(filters, [first, second])
+        left_kpis, right_kpis, comparison_period_days
     )
     opd_service_mover_rows = {
         dimension_key: _comparison_mover_rows(
@@ -3221,8 +3310,16 @@ def _get_comparison_cached(selected_hospital, serialized_filters, version):
         "services": _comparison_service_rows(first, second, labels),
         "moverData": mover_data,
         "managementInsights": {
-            labels[0]: backend.insights(first, monthly_target=monthly_target),
-            labels[1]: backend.insights(second, monthly_target=monthly_target),
+            labels[0]: backend.insights(
+                first,
+                monthly_target=monthly_target,
+                selected_days=comparison_period_days[0],
+            ),
+            labels[1]: backend.insights(
+                second,
+                monthly_target=monthly_target,
+                selected_days=comparison_period_days[1],
+            ),
         },
         "insights": [
             {

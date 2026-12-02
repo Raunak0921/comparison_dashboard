@@ -4,7 +4,7 @@ from decimal import Decimal
 
 import pandas as pd
 
-TOTAL_BEDS = 155
+TOTAL_BEDS = 156
 DEFAULT_TARGET = 50_000_000
 NIMMS_MONTHLY_REVENUE_TARGET = 25_500_000
 SURYA_MONTHLY_REVENUE_TARGET = 50_000_000
@@ -397,36 +397,13 @@ def calculate_kpis(
     ).fillna(0).sum()
     alos = bed_days / discharges if discharges else 0
 
-    occupied_bed_days = 0.0
+    occupied_bed_days = bed_days
     start = _coerce_datetime(pd.Series([period_start])).iloc[0] if period_start is not None else None
     end = _coerce_datetime(pd.Series([period_end])).iloc[0] if period_end is not None else None
     if start is not None and not pd.isna(start):
         start = start.normalize()
     if end is not None and not pd.isna(end):
         end = end.normalize()
-
-    if {"DOA", "DOD"}.issubset(discharge_df.columns):
-        doa_values = _coerce_datetime(discharge_df["DOA"])
-        dod_values = _coerce_datetime(discharge_df["DOD"])
-        fallback_bed_days = pd.to_numeric(
-            discharge_df["Bed Days"], errors="coerce"
-        ).fillna(0)
-        for index in discharge_df.index:
-            doa = doa_values.loc[index]
-            dod = dod_values.loc[index]
-            if pd.notna(doa) and pd.notna(dod):
-                doa = pd.Timestamp(doa).normalize()
-                dod = pd.Timestamp(dod).normalize()
-                overlap_start = max(doa, start) if start is not None else doa
-                overlap_end = min(dod, end) if end is not None else dod
-                occupied_bed_days += max(
-                    (overlap_end - overlap_start).days,
-                    0,
-                )
-            elif index in fallback_bed_days.index:
-                occupied_bed_days += max(float(fallback_bed_days.loc[index]), 0)
-    else:
-        occupied_bed_days = bed_days
 
     if start is not None and end is not None:
         selected_days = max((end - start).days + 1, 1)
@@ -478,7 +455,7 @@ def calculate_dashboard_metrics(
     if hospital_name == "nimms hospital":
         total_beds = 50
     elif hospital_name == "all hospitals":
-        total_beds = 205
+        total_beds = 206
     else:
         total_beds = TOTAL_BEDS
     kpis = calculate_kpis(
@@ -953,13 +930,14 @@ def panel_performance_outstanding(df):
     )
 
 
+def format_money_cr(value):
+    amount_in_crores = Decimal(str(value or 0)) / Decimal(10_000_000)
+    formatted = f"{amount_in_crores:,.7f}".rstrip("0").rstrip(".")
+    return f"₹{formatted} Cr"
+
+
 def _insight_money(value):
-    amount = float(value or 0)
-    if abs(amount) >= 10_000_000:
-        return f"₹{amount / 10_000_000:.2f} Cr"
-    if abs(amount) >= 100_000:
-        return f"₹{amount / 100_000:.2f} L"
-    return f"₹{amount:,.0f}"
+    return format_money_cr(value)
 
 
 def _service_gross_amounts(rows):
@@ -991,7 +969,7 @@ def opd_gross_and_discount(df):
     return float(gross_amounts.sum()), float((gross_amounts - final_amounts).sum())
 
 
-def insights(df, monthly_target=DEFAULT_TARGET):
+def insights(df, monthly_target=DEFAULT_TARGET, selected_days=None):
     empty = {
         "department": "—",
         "doctor": "—",
@@ -1070,7 +1048,11 @@ def insights(df, monthly_target=DEFAULT_TARGET):
         if "Credit Due" in ipd.columns else None
     )
 
-    date_count = len(date_revenue)
+    date_count = (
+        max(int(selected_days), 0)
+        if selected_days is not None
+        else len(date_revenue)
+    )
     items = [
         {
             "icon": "🎯",
@@ -1099,7 +1081,7 @@ def insights(df, monthly_target=DEFAULT_TARGET):
         {"icon": "🏷️", "label": "Top paying panel", "value": leader_value(panel, panel_revenue)},
         {
             "icon": "💳",
-            "label": "Payment still pending",
+            "label": "Credit due pending",
             "value": (
                 f"{_insight_money(pending)} ({share(pending, ipd_billing):.0f}% of IPD billing)"
                 if pending is not None else "—"
