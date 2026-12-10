@@ -3,8 +3,9 @@ NuvertOS Admission, Discharge & Service Report Automation (Selenium)
 ------------------------------------------------------------------------
 Logs into NuvertOS, opens the Admission, Discharge, and Service reports in
 that order, sets a date range + visit type for each (IPD for
-Admission/Discharge, OPD for Service), clicks Search then Export, and saves
-the downloaded .xlsx files into a hospital-specific folder with timestamped names.
+Admission/Discharge, OPD/Daycare/Emergency for Service), clicks Search then
+Export, and saves the downloaded .xlsx files into a hospital-specific folder
+with timestamped names.
 
 SETUP (run once in Command Prompt):
     pip install selenium python-dotenv webdriver-manager
@@ -84,15 +85,25 @@ DASHBOARD_APP_DIR = os.getenv(
 )
 HEADLESS = os.getenv("SCRAPER_HEADLESS", "1") == "1"
 
-# How far back each scheduled run should pull data. Set to 0 for today only.
+# Thirty days back plus today gives the 31 calendar days requested.
 try:
-    DAYS_BACK = int(os.getenv("SCRAPER_DAYS_BACK", "31"))
+    DAYS_BACK = int(os.getenv("SCRAPER_DAYS_BACK", "30"))
 except ValueError as error:
     raise ValueError("SCRAPER_DAYS_BACK must be a non-negative integer.") from error
 if DAYS_BACK < 0:
     raise ValueError("SCRAPER_DAYS_BACK must be a non-negative integer.")
+
+
+def _scrape_date_range(end, days_back):
+    start = end - timedelta(days=days_back)
+    return (
+        start.strftime("%Y-%m-%d 00:00"),
+        end.strftime("%Y-%m-%d 23:59:59"),
+    )
+
+
 IPD_VISIT_TYPES = ("IPD",)     # used for the Admission and Discharge reports
-SERVICE_VISIT_TYPES = ("OPD",)  # used for the Service report
+SERVICE_VISIT_TYPES = ("OPD", "Daycare", "Emergency")
 EMPTY_REPORT_HEADERS = {
     "Admission": ["File Id", "UHID", "Doa", "Service Final Amt"],
     "Discharge": ["File Id", "UHID", "Doa", "Dod", "Service Final Amt"],
@@ -244,6 +255,38 @@ def _visit_type_option_selected(option):
     if not checkboxes:
         raise RuntimeError("Could not verify a visit type checkbox state.")
     return checkboxes[0].is_selected()
+
+
+def _verify_visit_type_checkboxes(driver, desired_types):
+    container = driver.find_element(
+        By.CSS_SELECTOR,
+        'ng-multiselect-dropdown[name="visit_type"]',
+    )
+    button = container.find_element(By.CSS_SELECTOR, ".dropdown-btn")
+    button.click()
+    time.sleep(0.3)
+    all_selector = ".dropdown-list .item1 li.multiselect-item-checkbox"
+    types_selector = ".dropdown-list .item2 li.multiselect-item-checkbox"
+    try:
+        type_items = container.find_elements(By.CSS_SELECTOR, types_selector)
+        if not type_items:
+            raise RuntimeError(
+                "No visit type options are available after searching."
+            )
+        selected_types = [
+            _visit_type_option_label(item)
+            for item in type_items
+            if _visit_type_option_selected(item)
+        ]
+        selected_types.extend(
+            _visit_type_option_label(item)
+            for item in container.find_elements(By.CSS_SELECTOR, all_selector)
+            if _visit_type_option_selected(item)
+        )
+    finally:
+        button.click()
+        time.sleep(0.3)
+    _validate_visit_type_selection(selected_types, desired_types)
 
 
 def _empty_report_workbook(report_name):
@@ -572,6 +615,8 @@ def run_report(
     select_visit_type(driver, visit_types, clear_select_all=clear_select_all)
 
     has_data = click_search(driver, wait)
+    if clear_select_all:
+        _verify_visit_type_checkboxes(driver, visit_types)
     print(f"{report_name}: has_data -> {has_data}")
 
     if not has_data:
@@ -582,15 +627,16 @@ def run_report(
         )
         logging.info(msg)
         print(msg)
-        return
+        return marker
 
     downloaded_file = export_with_retries(driver, wait, report_name)
-    rename_download(downloaded_file, report_name)
+    return rename_download(downloaded_file, report_name)
 
 
 def run_hospital(hospital_name):
     configure_hospital(hospital_name)
     driver = None
+    report_paths = []
     try:
         logging.info(
             "Starting NuvertOS scraper for %s (headless=%s, output=%s).",
@@ -604,15 +650,12 @@ def run_hospital(hospital_name):
                 f"{hospital_config['password_env']} must be configured "
                 f"for {HOSPITAL_NAME}."
             )
-        end = datetime.now()
-        start = end - timedelta(days=DAYS_BACK)
-        date_from = start.strftime("%Y-%m-%d 00:00")
-        date_to = end.strftime("%Y-%m-%d 23:59:59")
+        date_from, date_to = _scrape_date_range(datetime.now(), DAYS_BACK)
 
         driver = start_driver()
         wait = WebDriverWait(driver, 15)
         login(driver, wait)
-        run_report(
+        report_paths.append(run_report(
             driver,
             wait,
             ADMISSION_URL,
@@ -621,9 +664,15 @@ def run_hospital(hospital_name):
             date_to,
             IPD_VISIT_TYPES,
             clear_select_all=(hospital_name == "NIMMS Hospital"),
-        )
-        run_report(driver, wait, DISCHARGE_URL, "Discharge", date_from, date_to, IPD_VISIT_TYPES)
-        run_report(driver, wait, SERVICE_URL, "Service", date_from, date_to, SERVICE_VISIT_TYPES)
+        ))
+        report_paths.append(run_report(
+            driver, wait, DISCHARGE_URL, "Discharge", date_from, date_to,
+            IPD_VISIT_TYPES
+        ))
+        report_paths.append(run_report(
+            driver, wait, SERVICE_URL, "Service", date_from, date_to,
+            SERVICE_VISIT_TYPES
+        ))
     except Exception:
         logging.exception("Scraper automation failed; downloaded reports were retained.")
         if driver is not None:
@@ -655,6 +704,25 @@ def run_hospital(hospital_name):
         sys.path.insert(0, DASHBOARD_APP_DIR)
         import scraper_importer
 
+        source_reports = [
+            (Path(path).name, Path(path).read_bytes())
+            for path in report_paths
+        ]
+        archive_result = scraper_importer.save_daily_scraper_archive(
+            HOSPITAL_NAME,
+            date_to.split(" ", 1)[0],
+            source_reports,
+        )
+        logging.info(
+            "Saved daily archive for %s: %s (%s rows).",
+            archive_result["hospital"],
+            archive_result["archive_path"],
+            archive_result["row_count"],
+        )
+        print(
+            f"Daily archive saved: {archive_result['archive_path']} "
+            f"({archive_result['row_count']} rows)."
+        )
         result = scraper_importer.import_scraper_folder(
             SAVE_FOLDER,
             hospital_name=HOSPITAL_NAME,

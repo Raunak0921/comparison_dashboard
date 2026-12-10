@@ -179,6 +179,10 @@ class ModuleSelectionRouteTests(unittest.TestCase):
                     self.assertIn("/api/export.csv?", body)
                     self.assertIn("fetchOfflineRecords", body)
                     self.assertIn("data.offlineRecords = await fetchOfflineRecords", body)
+                    self.assertIn(
+                        "offlineSnapshot.data.offlineRecords",
+                        body,
+                    )
                     self.assertIn("parseCsv", body)
                     self.assertIn('row.Type || "").trim().toLowerCase() !== "opd"', body)
 
@@ -344,7 +348,7 @@ class ModuleSelectionRouteTests(unittest.TestCase):
                     self.assertIn("OPD Services", page)
                     self.assertIn("/opd-services/app.js", page)
                     self.assertIn(
-                        'src="/opd-services/app.js?v=offline-filters-3" defer',
+                        'src="/opd-services/app.js?v=offline-filters-4" defer',
                         page,
                     )
                     self.assertIn('id="downloadDashboardButton"', page)

@@ -61,6 +61,10 @@ selected hospital. The upload-management API can list reports with
 `GET /api/uploads?hospitalName=...`, and include or remove reports with
 `POST /api/uploads/include` and `POST /api/uploads/delete`. These files and
 the database are local application data and must not be committed.
+Manual historical reports can be combined with rolling scraper reports.
+Matching File Id/UHID pairs keep the last-uploaded version, while distinct
+visits on the same date remain included. Service rows are deduplicated by
+matching their service details and timestamps.
 Numeric File Id and UHID cells formatted with leading zeroes in `.xlsx` reports
 keep those displayed zeroes when imported.
 
@@ -70,6 +74,16 @@ data for the selected hospital. Picker dates before 2000 or more than 366 days
 in the future are excluded; Discharge rows use DOD, and Admission/OPD rows use
 DOA. These picker bounds do not remove records: Full Range continues to include
 all saved rows, including rows with outlier dates.
+
+The Hospital dashboard's **Room Category Dashboard** uses the `Room Category`
+field from uploaded discharge reports to summarize discharges, patients, bed
+days, revenue, and department/doctor breakdowns. Room-category occupancy stays
+unavailable until bed capacity by category is configured.
+The financial-position-by-panel chart's Collection series uses the
+`Settlement Amount Received` field from discharge reports. For the panel named
+Cash, a blank received amount falls back to Service Final Amount minus Cash Due;
+Pending uses Cash Due for Cash and Credit Due for other panels. Reports without
+the received-amount column show zero collection.
 
 The OPD Services module uses all saved OPD rows from included hospital service
 reports. It provides hospital and in-range date filters, revenue and service
@@ -92,13 +106,29 @@ The currently registered task invokes
 `C:\Users\ASUS\Downloads\website_data_scraper.py`; keep that copy in sync with
 the repository version.
 
-Set `SCRAPER_DAYS_BACK=0` to scrape only the current date; the default remains
-31 days. For NIMMS Admission, the scraper clears any Select All state and
-verifies the selected visit-type checkboxes before export. It also records a
-header-only report when a successful search returns no data, so a complete
-daily batch can still be imported without adding report rows. Set
+Set `SCRAPER_DAYS_BACK=0` to scrape only the current date; the default is 30
+days back plus today, for 31 calendar days total. For NIMMS Admission, the
+scraper clears any Select All state and
+verifies the selected visit-type checkboxes both before and after Search,
+refusing to export if the state changes. It also records a header-only report
+when a successful search returns no data, so a complete daily batch can still
+be imported without adding report rows. Set
 `SCRAPER_EXPORT_ATTEMPTS=1` to avoid retrying an export during a cautious
 one-pass run.
+
+The report importer identifies Service reports by their Service Date and
+service fields, even when the workbook also contains File Id and DOA columns.
+This keeps service and consultation rows out of Admission counts and makes
+them available to the OPD charts.
+
+After each complete hospital scrape, the scraper also saves the current date
+from that report window. Daily workbooks are written to
+`C:\Users\ASUS\Desktop\Hospital Daily Archives` by default, named by archive
+date, and contain exactly two sheets: **NIMMS Hospital** and **Surya Hospital**.
+Each sheet combines that hospital's Admission, Discharge, and Service rows;
+the `Report Type` column distinguishes them. Re-running a hospital for the
+same date replaces only that hospital's sheet. Set
+`SCRAPER_DAILY_ARCHIVE_DIR` to change the archive folder.
 
 ```text
 SITE_USERNAME=...

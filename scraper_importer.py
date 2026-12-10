@@ -5,20 +5,141 @@ import itertools
 import os
 import re
 import threading
+import tempfile
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+import pandas as pd
+from openpyxl import Workbook, load_workbook
+
 try:
-    from comparison import database, dashboard_service
+    from comparison import backend, database, dashboard_service, report_combiner
 except ImportError:  # compatibility for older single-folder layouts
+    import backend
     import database
     import dashboard_service
+    import report_combiner
 
 HOSPITAL_NAME = "NIMMS Hospital"
 SUPPORTED_HOSPITALS = ("NIMMS Hospital", "Surya Hospital")
 PROJECT_ROOT = Path(__file__).resolve().parent
 DEFAULT_SCRAPER_FOLDER = Path.home() / "Desktop" / "nvos_to_db"
 DEFAULT_SURYA_SCRAPER_FOLDER = Path.home() / "Desktop" / "ns to sdb"
+DEFAULT_DAILY_ARCHIVE_FOLDER = (
+    Path.home() / "Desktop" / "Hospital Daily Archives"
+)
+DAILY_ARCHIVE_HOSPITALS = ("NIMMS Hospital", "Surya Hospital")
+_DAILY_ARCHIVE_LOCK = threading.Lock()
+
+
+def save_daily_scraper_archive(
+    hospital_name,
+    archive_date,
+    source_reports,
+    archive_folder=None,
+):
+    """Save one day's normalized report rows to that hospital's workbook sheet."""
+    hospital_name = _normalize_hospital_name(hospital_name)
+    if isinstance(archive_date, str):
+        archive_date = date.fromisoformat(archive_date)
+    if not isinstance(archive_date, date):
+        raise ValueError("archive_date must be a date or ISO date string.")
+
+    source_reports = list(source_reports)
+    if len(source_reports) != len(REPORT_KINDS):
+        raise ValueError("A daily archive requires all three scraper reports.")
+    rows, report = report_combiner.combine_reports(source_reports)
+    kinds = [item["detected_kind"] for item in report]
+    if sorted(kinds) != sorted(REPORT_KINDS):
+        raise ValueError(
+            "Daily archive reports were not recognized as one each of "
+            "Admission, Discharge, and Service."
+        )
+
+    event_dates = backend.comparison_event_dates(rows)
+    archive_timestamp = pd.Timestamp(archive_date)
+    daily_rows = rows.loc[event_dates.dt.normalize().eq(archive_timestamp)].copy()
+    daily_rows.insert(0, "Archive Date", archive_date.isoformat())
+    daily_rows.insert(
+        1,
+        "Report Type",
+        daily_rows["Type"].replace({"OPD": "Service"}),
+    )
+    columns = ["Archive Date", "Report Type", *report_combiner.OUTPUT_COLUMNS]
+    daily_rows = daily_rows.reindex(columns=columns)
+
+    output_folder = Path(
+        archive_folder
+        or os.environ.get("SCRAPER_DAILY_ARCHIVE_DIR")
+        or DEFAULT_DAILY_ARCHIVE_FOLDER
+    ).expanduser().resolve()
+    output_folder.mkdir(parents=True, exist_ok=True)
+    archive_path = output_folder / f"{archive_date.isoformat()}.xlsx"
+
+    with _DAILY_ARCHIVE_LOCK:
+        if archive_path.exists():
+            workbook = load_workbook(archive_path)
+            if workbook.sheetnames != list(DAILY_ARCHIVE_HOSPITALS):
+                workbook.close()
+                raise ValueError(
+                    f"Existing daily archive has unexpected sheets: "
+                    f"{archive_path}."
+                )
+        else:
+            workbook = Workbook()
+            workbook.remove(workbook.active)
+            for name in DAILY_ARCHIVE_HOSPITALS:
+                workbook.create_sheet(name)
+
+        worksheet = workbook[hospital_name]
+        if worksheet.max_row:
+            worksheet.delete_rows(1, worksheet.max_row)
+        worksheet.append(columns)
+        for values in daily_rows.itertuples(index=False, name=None):
+            worksheet.append([
+                _excel_cell_value(value)
+                for value in values
+            ])
+
+        temporary_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                prefix=f".{archive_date.isoformat()}-",
+                suffix=".tmp.xlsx",
+                dir=output_folder,
+                delete=False,
+            ) as temporary_file:
+                temporary_path = Path(temporary_file.name)
+            try:
+                workbook.save(temporary_path)
+            finally:
+                workbook.close()
+            os.replace(temporary_path, archive_path)
+        finally:
+            if temporary_path is not None and temporary_path.exists():
+                temporary_path.unlink()
+
+    row_counts = {
+        report_type: int(daily_rows["Report Type"].eq(report_type).sum())
+        for report_type in ("Admission", "Discharge", "Service")
+    }
+    return {
+        "hospital": hospital_name,
+        "archive_date": archive_date.isoformat(),
+        "archive_path": str(archive_path),
+        "row_count": len(daily_rows),
+        "row_counts": row_counts,
+    }
+
+
+def _excel_cell_value(value):
+    if pd.isna(value):
+        return None
+    if isinstance(value, pd.Timestamp):
+        return value.to_pydatetime()
+    if hasattr(value, "item"):
+        return value.item()
+    return value
 
 
 def _normalize_hospital_name(hospital_name):

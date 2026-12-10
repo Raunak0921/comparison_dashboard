@@ -1,0 +1,17 @@
+ README.md                         |  26 [32m++[m
+ backend.py                        |   8 [32m+[m[31m-[m
+ dashboard_service.py              |  27 [32m+[m[31m-[m
+ database.py                       | 746 [32m+++++++++++++++++++++++++++++++[m[31m-------[m
+ report_combiner.py                |  38 [32m+[m[31m-[m
+ scraper_importer.py               | 233 [32m++++++++++++[m
+ server.py                         |   6 [32m+[m
+ static/dashboard.css              |  38 [32m+[m[31m-[m
+ static/dashboard.html             |  17 [32m+[m[31m-[m
+ static/dashboard.js               | 316 [32m+++++++++++++[m[31m---[m
+ static/offline-dashboard.js       | 229 [32m++++++++++[m[31m--[m
+ tests/test_dashboard_service.py   |  17 [32m+[m[31m-[m
+ tests/test_database_comparison.py |  26 [32m++[m
+ tests/test_report_combiner.py     |  13 [32m+[m
+ tests/test_scraper_importer.py    | 295 [32m+++++++++++++++[m
+ tests/test_upload_management.py   |  32 [32m++[m
+ 16 files changed, 1841 insertions(+), 226 deletions(-)

@@ -27,6 +27,10 @@ OUTPUT_COLUMNS = [
     "Doctor Name",
     "Dept. Name",
     "Panel Name",
+    "Room Category",
+    "Settlement Amount Approved",
+    "Settlement Amount Received",
+    "__settlement_amount_received_available",
     "Cash Due",
     "Credit Due",
     "Bed Days",
@@ -53,13 +57,22 @@ _HEADER_WORDS = {
     "grossamt",
     "cashdue",
     "creditdue",
+    "settlementamountapproved",
+    "settlementamountreceived",
 }
+_REPORT_TYPE_SORT_ORDER = {"Admission": 0, "Discharge": 1, "OPD": 2}
 
 _FILE_ID_HEADERS = ("fileid", "fileidentifier")
 _UHID_HEADERS = ("uhid", "patientid", "mrn", "medicalrecordnumber")
 _PATIENT_HEADERS = ("patientname",)
 _DOCTOR_HEADERS = ("doctorname", "doctor")
 _DEPARTMENT_HEADERS = ("deptname", "departmentname", "department", "dept")
+_ROOM_CATEGORY_HEADERS = (
+    "roomcategory",
+    "roomtype",
+    "wardcategory",
+    "wardtype",
+)
 _PANEL_HEADERS = ("panelname", "panel")
 _ADMISSION_DATE_HEADERS = ("doa", "dateofadmission", "admissiondate")
 _DISCHARGE_DATE_HEADERS = ("dod", "dateofdischarge", "dischargedate")
@@ -84,6 +97,14 @@ _FINAL_AMOUNT_HEADERS = (
 )
 _CASH_DUE_HEADERS = ("cashdue", "cashdueamount")
 _CREDIT_DUE_HEADERS = ("creditdue", "creditdueamount")
+_SETTLEMENT_AMOUNT_APPROVED_HEADERS = (
+    "settlementamountapproved",
+    "settlementapprovedamount",
+)
+_SETTLEMENT_AMOUNT_RECEIVED_HEADERS = (
+    "settlementamountreceived",
+    "settlementreceivedamount",
+)
 _PARSED_FRAME_CACHE_LIMIT = 128 * 1024 * 1024
 _PARSED_FRAME_CACHE = OrderedDict()
 _PARSED_FRAME_CACHE_SIZE = 0
@@ -129,7 +150,12 @@ def read_raw_file(filename: str, file_bytes: bytes) -> pd.DataFrame:
 def _read_raw_file(filename: str, file_bytes: bytes, suffix: str) -> pd.DataFrame:
     if suffix in {".xlsx", ".xls"}:
         try:
-            raw = pd.read_excel(BytesIO(file_bytes), header=None, dtype=object)
+            raw = pd.read_excel(
+                BytesIO(file_bytes),
+                header=None,
+                dtype=object,
+                engine="calamine" if suffix == ".xlsx" else None,
+            )
         except (ImportError, OSError, ValueError) as error:
             raise ValueError(f"Could not read the Excel report: {error}") from error
     elif suffix == ".csv":
@@ -146,8 +172,13 @@ def _read_raw_file(filename: str, file_bytes: bytes, suffix: str) -> pd.DataFram
     columns = _unique_headers(raw.iloc[header_row].tolist())
     frame = raw.iloc[header_row + 1 :].copy()
     frame.columns = columns
-    nonempty_rows = frame.apply(
-        lambda row: any(not _is_empty(value) for value in row), axis=1
+    if frame.empty:
+        return frame.reset_index(drop=True)
+    nonempty_rows = (
+        frame.fillna("")
+        .astype("string")
+        .apply(lambda column: column.str.strip().ne(""))
+        .any(axis=1)
     )
     return frame.loc[nonempty_rows].reset_index(drop=True)
 
@@ -171,17 +202,20 @@ def _restore_zero_padded_identifiers(
     workbook = load_workbook(BytesIO(file_bytes), read_only=True, data_only=True)
     try:
         worksheet = workbook.worksheets[0]
-        for column_index in identifier_columns:
-            for row_index, (cell,) in enumerate(
-                worksheet.iter_rows(
-                    min_row=header_row + 2,
-                    min_col=column_index + 1,
-                    max_col=column_index + 1,
-                ),
-                start=header_row + 1,
-            ):
-                if row_index >= len(raw):
-                    break
+        first_column = min(identifier_columns)
+        last_column = max(identifier_columns)
+        for row_index, cells in enumerate(
+            worksheet.iter_rows(
+                min_row=header_row + 2,
+                min_col=first_column + 1,
+                max_col=last_column + 1,
+            ),
+            start=header_row + 1,
+        ):
+            if row_index >= len(raw):
+                break
+            for column_index in identifier_columns:
+                cell = cells[column_index - first_column]
                 value = cell.value
                 number_format = (cell.number_format or "").split(";", maxsplit=1)[0]
                 if (
@@ -279,12 +313,12 @@ def combine_reports(
     discharges = _latest_visit_versions(discharge_records)
     services = _deduplicate_services(service_records)
 
-    admissions_by_id = {record["file_id"]: record for record in admissions}
-    discharges_by_id = {record["file_id"]: record for record in discharges}
+    admissions_by_id = {_visit_key(record): record for record in admissions}
+    discharges_by_id = {_visit_key(record): record for record in discharges}
     output_rows = []
 
     for record in admissions:
-        discharge = discharges_by_id.get(record["file_id"])
+        discharge = discharges_by_id.get(_visit_key(record))
         output_rows.append(_dashboard_row(
             record,
             "Admission",
@@ -293,7 +327,7 @@ def combine_reports(
         ))
 
     for record in discharges:
-        admission = admissions_by_id.get(record["file_id"])
+        admission = admissions_by_id.get(_visit_key(record))
         output_rows.append(_dashboard_row(
             record,
             "Discharge",
@@ -481,7 +515,7 @@ def _detect_report_kind(filename: str, frame: pd.DataFrame) -> str | None:
         _find_column(columns, _SERVICE_TYPE_HEADERS)
         or _find_column(columns, _SERVICE_NAME_HEADERS)
     )
-    if service_date and service_kind and not file_id:
+    if service_date and service_kind:
         return "Service"
 
     if not file_id:
@@ -516,11 +550,18 @@ def _visit_records(
     patient_column = _find_column(frame.columns, _PATIENT_HEADERS)
     doctor_column = _find_column(frame.columns, _DOCTOR_HEADERS)
     department_column = _find_column(frame.columns, _DEPARTMENT_HEADERS)
+    room_category_column = _find_column(frame.columns, _ROOM_CATEGORY_HEADERS)
     panel_column = _find_column(frame.columns, _PANEL_HEADERS)
     gross_column = _find_column(frame.columns, _GROSS_AMOUNT_HEADERS)
     final_column = _find_column(frame.columns, _FINAL_AMOUNT_HEADERS)
     cash_column = _find_column(frame.columns, _CASH_DUE_HEADERS)
     credit_column = _find_column(frame.columns, _CREDIT_DUE_HEADERS)
+    settlement_column = _find_column(
+        frame.columns, _SETTLEMENT_AMOUNT_APPROVED_HEADERS
+    )
+    settlement_received_column = _find_column(
+        frame.columns, _SETTLEMENT_AMOUNT_RECEIVED_HEADERS
+    )
     column_positions = {
         column: index for index, column in enumerate(frame.columns)
     }
@@ -530,6 +571,14 @@ def _visit_records(
         if column and column not in parsed_dates:
             parsed_dates[column] = _parse_date_column(frame[column].tolist())
 
+    service_amounts = _amount_values(frame, gross_column)
+    service_final_amounts = _amount_values(frame, final_column)
+    cash_dues = _amount_values(frame, cash_column)
+    credit_dues = _amount_values(frame, credit_column)
+    settlement_amounts = _amount_values(frame, settlement_column)
+    settlement_received_amounts = _amount_values(
+        frame, settlement_received_column
+    )
     grouped: dict[str, dict[str, object]] = {}
     for row_index, row in enumerate(frame.itertuples(index=False, name=None)):
         file_id = _identifier_text(
@@ -545,6 +594,7 @@ def _visit_records(
                 "patient_name": None,
                 "doctor_name": None,
                 "department_name": None,
+                "room_category": None,
                 "panel_name": None,
                 "doa": None,
                 "dod": None,
@@ -554,6 +604,12 @@ def _visit_records(
                 "service_final_amount": 0.0,
                 "cash_due": 0.0,
                 "credit_due": 0.0,
+                "settlement_amount_approved": 0.0,
+                "settlement_amount_received": 0.0,
+                "settlement_amount_received_has_value": False,
+                "settlement_amount_received_available": (
+                    settlement_received_column is not None
+                ),
                 "file_index": file_index,
             }
             grouped[file_id] = record
@@ -563,30 +619,34 @@ def _visit_records(
             ("patient_name", patient_column),
             ("doctor_name", doctor_column),
             ("department_name", department_column),
+            ("room_category", room_category_column),
             ("panel_name", panel_column),
         ):
             if record[field] is None:
                 value = _first_value(row, column, column_positions)
                 if not _is_empty(value):
-                    record[field] = _text_value(value)
+                    record[field] = (
+                        _identifier_text(value)
+                        if field == "uhid" else _text_value(value)
+                    )
 
         if admission_column and record["doa"] is None:
             record["doa"] = parsed_dates[admission_column][row_index]
         if discharge_column and record["dod"] is None:
             record["dod"] = parsed_dates[discharge_column][row_index]
 
-        record["service_amount"] += _amount(
-            _first_value(row, gross_column, column_positions)
-        )
-        record["service_final_amount"] += _amount(
-            _first_value(row, final_column, column_positions)
-        )
-        record["cash_due"] += _amount(
-            _first_value(row, cash_column, column_positions)
-        )
-        record["credit_due"] += _amount(
-            _first_value(row, credit_column, column_positions)
-        )
+        record["service_amount"] += service_amounts[row_index]
+        record["service_final_amount"] += service_final_amounts[row_index]
+        record["cash_due"] += cash_dues[row_index]
+        record["credit_due"] += credit_dues[row_index]
+        record["settlement_amount_approved"] += settlement_amounts[row_index]
+        if settlement_received_column and not _is_empty(
+            _first_value(row, settlement_received_column, column_positions)
+        ):
+            record["settlement_amount_received_has_value"] = True
+            record["settlement_amount_received"] += (
+                settlement_received_amounts[row_index]
+            )
 
     all_dates = [
         parsed
@@ -616,59 +676,81 @@ def _service_records(
     service_type_column = _find_column(frame.columns, _SERVICE_TYPE_HEADERS)
     gross_column = _find_column(frame.columns, _GROSS_AMOUNT_HEADERS)
     final_column = _find_column(frame.columns, _FINAL_AMOUNT_HEADERS)
-    column_positions = {
-        column: index for index, column in enumerate(frame.columns)
-    }
     dates = _parse_date_column(
         frame[service_date_column].tolist(),
         normalize=False,
     )
+    row_count = len(frame)
+
+    def text_values(column):
+        if column is None:
+            return [""] * row_count
+        return frame[column].map(_text_value).tolist()
+
+    patient_names = text_values(patient_column)
+    if uhid_column is None:
+        uhids = [_identifier_text(name) for name in patient_names]
+    else:
+        raw_uhids = frame[uhid_column].tolist()
+        uhids = [
+            _identifier_text(value)
+            if not _is_empty(value)
+            else _identifier_text(patient_names[index])
+            for index, value in enumerate(raw_uhids)
+        ]
+    doctor_names = text_values(doctor_column)
+    department_names = text_values(department_column)
+    panel_names = text_values(panel_column)
+    service_names = text_values(service_name_column)
+    service_types = text_values(service_type_column)
+    service_amounts = _amount_values(frame, gross_column)
+    service_final_amounts = _amount_values(frame, final_column)
+
     records = []
     slots: Counter[tuple[object, ...]] = Counter()
 
-    for row_index, row in enumerate(frame.itertuples(index=False, name=None)):
-        service_date = dates[row_index]
+    for row_index, service_date in enumerate(dates):
         if service_date is None:
             continue
-        patient_name = _text_value(
-            _first_value(row, patient_column, column_positions)
-        )
-        uhid = _first_value(row, uhid_column, column_positions)
-        if _is_empty(uhid):
-            uhid = patient_name
+        patient_name = patient_names[row_index]
+        uhid = uhids[row_index]
+        doctor_name = doctor_names[row_index]
+        department_name = department_names[row_index]
+        panel_name = panel_names[row_index]
+        service_name = service_names[row_index]
+        service_type = service_types[row_index]
+        service_amount = service_amounts[row_index]
+        service_final_amount = service_final_amounts[row_index]
         record = {
             "file_id": None,
-            "uhid": _identifier_text(uhid),
+            "uhid": uhid,
             "patient_name": patient_name,
-            "doctor_name": _text_value(
-                _first_value(row, doctor_column, column_positions)
-            ),
-            "department_name": _text_value(
-                _first_value(row, department_column, column_positions)
-            ),
-            "panel_name": _text_value(
-                _first_value(row, panel_column, column_positions)
-            ),
+            "doctor_name": doctor_name,
+            "department_name": department_name,
+            "panel_name": panel_name,
             "doa": service_date,
             "dod": service_date,
             "service_date": service_date,
-            "service_name": _text_value(
-                _first_value(row, service_name_column, column_positions)
-            ),
-            "service_type": _text_value(
-                _first_value(row, service_type_column, column_positions)
-            ),
-            "service_amount": _amount(
-                _first_value(row, gross_column, column_positions)
-            ),
-            "service_final_amount": _amount(
-                _first_value(row, final_column, column_positions)
-            ),
+            "service_name": service_name,
+            "service_type": service_type,
+            "service_amount": service_amount,
+            "service_final_amount": service_final_amount,
             "cash_due": 0.0,
             "credit_due": 0.0,
             "file_index": file_index,
         }
-        signature = _service_signature(record)
+        signature = (
+            service_date.normalize(),
+            uhid,
+            patient_name,
+            doctor_name,
+            department_name,
+            panel_name,
+            service_name,
+            service_type,
+            service_amount,
+            service_final_amount,
+        )
         slot = slots[signature]
         slots[signature] += 1
         record["service_slot"] = slot
@@ -686,17 +768,13 @@ def _service_records(
 
 def _latest_visit_versions(records: list[dict[str, object]]):
     winners = {}
-    ordered = sorted(
-        records,
-        key=lambda record: (
-            record.get("latest_date") is not None,
-            record.get("latest_date") or pd.Timestamp.min,
-            record["file_index"],
-        ),
-    )
-    for record in ordered:
-        winners[record["file_id"]] = record
+    for record in sorted(records, key=lambda item: item["file_index"]):
+        winners[_visit_key(record)] = record
     return list(winners.values())
+
+
+def _visit_key(record: dict[str, object]) -> tuple[str, str]:
+    return record["file_id"], _identifier_text(record.get("uhid"))
 
 
 def _deduplicate_services(records: list[dict[str, object]]):
@@ -889,20 +967,32 @@ def _dashboard_row(
         ),
         "Period": _period_name(reference_date),
         "Type": report_type,
-        "UHID": _identifier_text(record.get("uhid")),
-        "Patient Name": _text_value(record.get("patient_name")),
-        "Doctor Name": _text_value(record.get("doctor_name")),
-        "Dept. Name": _text_value(record.get("department_name")),
+        "UHID": record.get("uhid") or "",
+        "Patient Name": record.get("patient_name") or "",
+        "Doctor Name": record.get("doctor_name") or "",
+        "Dept. Name": record.get("department_name") or "",
         "Panel Name": _panel_category(record.get("panel_name")),
+        "Room Category": record.get("room_category") or "",
+        "Settlement Amount Approved": (
+            record.get("settlement_amount_approved") or 0
+        ),
+        "Settlement Amount Received": (
+            record.get("settlement_amount_received")
+            if record.get("settlement_amount_received_has_value")
+            else None
+        ),
+        "__settlement_amount_received_available": bool(
+            record.get("settlement_amount_received_available", False)
+        ),
         "Cash Due": record["cash_due"] if cash_due is None else cash_due,
         "Credit Due": record["credit_due"] if credit_due is None else credit_due,
         "Bed Days": bed_days,
-        "Service Name": _text_value(record.get("service_name")),
-        "Service Type": _text_value(record.get("service_type")),
+        "Service Name": record.get("service_name") or "",
+        "Service Type": record.get("service_type") or "",
         "Service Amount": record["service_amount"],
         "Service Final Amount": record["service_final_amount"],
         "_sort_date": normalized_reference_date,
-        "_sort_order": {"Admission": 0, "Discharge": 1, "OPD": 2}[report_type],
+        "_sort_order": _REPORT_TYPE_SORT_ORDER[report_type],
     }
 
 
@@ -957,6 +1047,28 @@ def _amount(value) -> float:
         return 0.0
     amount = float(number)
     return -amount if negative else amount
+
+
+def _amount_values(frame: pd.DataFrame, column: str | None) -> list[float]:
+    if column is None:
+        return [0.0] * len(frame)
+
+    values = (
+        frame[column]
+        .fillna("")
+        .astype("string")
+        .str.strip()
+        .str.replace(",", "", regex=False)
+        .str.replace("₹", "", regex=False)
+    )
+    negative = (
+        values.str.startswith("(") & values.str.endswith(")")
+    ).fillna(False)
+    number_text = values.where(~negative, values.str.slice(1, -1))
+    parsed = pd.to_numeric(number_text, errors="coerce")
+    negative = negative & parsed.notna()
+    amounts = parsed.fillna(0.0)
+    return amounts.where(~negative, -amounts).astype(float).tolist()
 
 
 def _identifier_text(value) -> str:

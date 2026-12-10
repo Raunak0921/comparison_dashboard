@@ -124,6 +124,94 @@ class TestReportCombiner(unittest.TestCase):
         self.assertEqual(opd_row["Bed Days"], 0)
         self.assertEqual(opd_row["Cash Due"], 0)
 
+    def test_discharge_room_category_is_preserved_in_combined_rows(self):
+        discharge = csv_report(
+            [
+                "File Id", "UHID", "Doa", "Dod", "Room Category",
+                "Doctor Name", "Dept. Name", "Service Final Amt",
+            ],
+            [[
+                "D-ROOM-1", "U-ROOM-1", "2026-11-01", "2026-11-03",
+                "Private Ward", "Dr A", "Medicine", "15000",
+            ]],
+        )
+
+        merged, report = combine_reports([
+            ("Discharge_2026-11-03.csv", discharge),
+        ])
+
+        self.assertEqual(report[0]["detected_kind"], "Discharge")
+        self.assertEqual(merged.loc[0, "Room Category"], "Private Ward")
+        self.assertEqual(merged.loc[0, "Bed Days"], 2)
+
+    def test_discharge_settlement_amount_approved_is_preserved(self):
+        discharge = csv_report(
+            [
+                "File Id", "UHID", "DOA", "DOD", "Panel Name",
+                "Settlement Amount Approved",
+            ],
+            [[
+                "D-SETTLE-1", "U-SETTLE-1", "2026-11-01", "2026-11-03",
+                "Private Ward", "125000.50",
+            ]],
+        )
+
+        merged, report = combine_reports([
+            ("Discharge_2026-11-03.csv", discharge),
+        ])
+
+        self.assertEqual(report[0]["detected_kind"], "Discharge")
+        self.assertEqual(merged.loc[0, "Settlement Amount Approved"], 125000.5)
+        self.assertTrue(pd.isna(merged.loc[0, "Settlement Amount Received"]))
+        self.assertFalse(
+            merged.loc[0, "__settlement_amount_received_available"]
+        )
+
+    def test_discharge_settlement_amount_received_is_preserved(self):
+        discharge = csv_report(
+            [
+                "File Id", "UHID", "DOA", "DOD", "Panel Name",
+                "Settlement Amount Received",
+            ],
+            [[
+                "D-RECEIVED-1", "U-RECEIVED-1", "2026-11-01", "2026-11-03",
+                "Vedansh", "125000.50",
+            ]],
+        )
+
+        merged, report = combine_reports([
+            ("Discharge_2026-11-03.csv", discharge),
+        ])
+
+        self.assertEqual(report[0]["detected_kind"], "Discharge")
+        self.assertEqual(merged.loc[0, "Settlement Amount Received"], 125000.5)
+        self.assertTrue(
+            merged.loc[0, "__settlement_amount_received_available"]
+        )
+
+    def test_service_report_with_file_id_and_doa_is_not_misclassified_as_admission(self):
+        service = csv_report(
+            [
+                "File Id",
+                "UHID",
+                "DOA",
+                "Service Date",
+                "Service Name",
+                "Service Type",
+                "Service Final Amt",
+            ],
+            [["F1", "U1", "2026-11-15", "2026-12-03 09:00:00",
+              "Consultation", "Consultation", "500"]],
+        )
+
+        merged, report = combine_reports([("Service_2026-12-03.csv", service)])
+
+        self.assertEqual(report[0]["detected_kind"], "Service")
+        self.assertEqual(report[0]["rows_used"], 1)
+        self.assertEqual(merged.loc[0, "Type"], "OPD")
+        self.assertEqual(merged.loc[0, "Service Type"], "Consultation")
+        self.assertEqual(merged.loc[0, "DOA"], "2026-12-03")
+
     def test_both_date_columns_use_filename_then_discharge_fill_ratio(self):
         named_admission = csv_report(
             ["File Id", "DOA", "DOD"],
@@ -215,11 +303,15 @@ class TestReportCombiner(unittest.TestCase):
             [
                 ["F1", "U1", "Patient", "Dr A", "Medicine", "Cash", "2026-07-01", "100", "90", "10", "20"],
                 ["F1", "", "", "", "", "", "", "25", "20", "2", "3"],
+                ["F2", "U2", "Older Patient", "Dr B", "Surgery", "Cash", "2026-07-02", "50", "45", "5", "5"],
             ],
         )
         newer = csv_report(
             admission_headers(),
-            [["F1", "U1", "Patient", "Dr A", "Medicine", "Cash", "2026-08-01", "300", "275", "30", "40"]],
+            [
+                ["F1", "U1", "Patient", "Dr A", "Medicine", "Cash", "2026-08-01", "300", "275", "30", "40"],
+                ["F3", "U3", "New Patient", "Dr C", "Pediatrics", "Cash", "2026-08-02", "75", "70", "5", "5"],
+            ],
         )
 
         merged, report = combine_reports([
@@ -227,12 +319,120 @@ class TestReportCombiner(unittest.TestCase):
             ("newer.csv", newer),
         ])
 
+        self.assertEqual(len(merged), 3)
+        newest = merged.loc[merged["UHID"] == "U1"].iloc[0]
+        self.assertEqual(newest["DOA"], "2026-08-01")
+        self.assertEqual(newest["Service Amount"], 300)
+        self.assertEqual(newest["Service Final Amount"], 275)
+        self.assertEqual(
+            set(merged["UHID"]),
+            {"U1", "U2", "U3"},
+        )
+        self.assertEqual([item["rows_used"] for item in report], [1, 2])
+
+    def test_distinct_visits_on_same_date_remain_and_newest_visit_id_wins(self):
+        older = csv_report(
+            admission_headers(),
+            [
+                ["F1", "U1", "Older Unique", "Dr A", "Medicine", "Cash", "2026-11-01", "100", "90", "10", "20"],
+                ["F2", "U2", "Older Visit 1", "Dr B", "Surgery", "Cash", "2026-11-03", "50", "45", "5", "5"],
+                ["F3", "U3", "Older Visit 2", "Dr C", "Pediatrics", "Cash", "2026-11-03", "75", "70", "5", "5"],
+            ],
+        )
+        newer = csv_report(
+            admission_headers(),
+            [
+                ["F2", "U2", "Latest Visit 1", "Dr D", "Surgery", "Cash", "2026-11-03", "300", "275", "30", "40"],
+                ["F4", "U4", "Latest Visit 2", "Dr E", "Medicine", "Cash", "2026-11-03", "80", "70", "10", "10"],
+                ["F5", "U5", "Latest Extra", "Dr F", "Pediatrics", "Cash", "2026-11-04", "40", "35", "5", "5"],
+            ],
+        )
+
+        merged, report = combine_reports([
+            ("manual-month.csv", older),
+            ("scraper-window.csv", newer),
+        ])
+
+        self.assertEqual(set(merged["UHID"]), {"U1", "U2", "U3", "U4", "U5"})
+        self.assertEqual(
+            merged.loc[merged["UHID"] == "U1", "DOA"].iloc[0],
+            "2026-11-01",
+        )
+        self.assertEqual(
+            merged.loc[merged["UHID"] == "U2", "Service Amount"].iloc[0],
+            300,
+        )
+        self.assertEqual([item["rows_used"] for item in report], [2, 3])
+
+    def test_distinct_discharges_on_same_date_remain_included(self):
+        headers = ["File Id", "UHID", "DOA", "DOD"]
+        older = csv_report(
+            headers,
+            [
+                ["D1", "U1", "2026-10-25", "2026-11-03"],
+            ],
+        )
+        newer = csv_report(
+            headers,
+            [
+                ["D2", "U2", "2026-10-26", "2026-11-03"],
+                ["D3", "U3", "2026-11-02", "2026-11-03"],
+            ],
+        )
+
+        merged, report = combine_reports([
+            ("discharge-old.csv", older),
+            ("discharge-new.csv", newer),
+        ])
+
+        discharges = merged.loc[merged["Type"] == "Discharge"]
+        self.assertEqual(set(discharges["UHID"]), {"U1", "U2", "U3"})
+        self.assertEqual([item["rows_used"] for item in report], [1, 2])
+
+    def test_latest_uploaded_visit_wins_even_when_its_event_date_is_older(self):
+        older = csv_report(
+            admission_headers(),
+            [
+                ["F1", "U1", "Patient", "Dr A", "Medicine", "Cash", "2026-12-03", "100", "90", "10", "20"],
+            ],
+        )
+        newer = csv_report(
+            admission_headers(),
+            [
+                ["F1", "U1", "Patient", "Dr A", "Medicine", "Cash", "2026-11-30", "300", "275", "30", "40"],
+            ],
+        )
+
+        merged, _ = combine_reports([
+            ("scraper.csv", older),
+            ("manual-latest.csv", newer),
+        ])
+
         self.assertEqual(len(merged), 1)
-        self.assertEqual(merged.iloc[0]["DOA"], "2026-08-01")
+        self.assertEqual(merged.iloc[0]["DOA"], "2026-11-30")
         self.assertEqual(merged.iloc[0]["Service Amount"], 300)
-        self.assertEqual(merged.iloc[0]["Service Final Amount"], 275)
-        self.assertEqual([item["rows_used"] for item in report], [0, 1])
-        self.assertIn("superseded", report[0]["message"])
+
+    def test_same_file_id_with_different_uhid_is_not_deduplicated(self):
+        first = csv_report(
+            admission_headers(),
+            [
+                ["F1", "U1", "Patient One", "Dr A", "Medicine", "Cash", "2026-11-30", "100", "90", "10", "20"],
+            ],
+        )
+        second = csv_report(
+            admission_headers(),
+            [
+                ["F1", "U2", "Patient Two", "Dr B", "Surgery", "Cash", "2026-11-30", "200", "180", "20", "30"],
+            ],
+        )
+
+        merged, _ = combine_reports([
+            ("first.csv", first),
+            ("second.csv", second),
+        ])
+
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(set(merged["UHID"]), {"U1", "U2"})
 
     def test_service_duplicates_use_slots_and_ninety_second_window(self):
         headers = [
@@ -325,19 +525,15 @@ class TestReportCombiner(unittest.TestCase):
             "Service Gross Amt",
             "Service Final Amt",
         ]
-        older = csv_report(
+        services = csv_report(
             headers,
-            [["U1", "Patient", "Consultation", "Consultation", "2026-08-01 09:00:00", "100", "90"]],
-        )
-        newer = csv_report(
-            headers,
-            [["U1", "Patient", "Consultation", "Consultation", "2026-08-01 09:01:31", "100", "90"]],
+            [
+                ["U1", "Patient", "Consultation", "Consultation", "2026-08-01 09:00:00", "100", "90"],
+                ["U1", "Patient", "Consultation", "Consultation", "2026-08-01 09:01:31", "100", "90"],
+            ],
         )
 
-        merged, _ = combine_reports([
-            ("older-services.csv", older),
-            ("newer-services.csv", newer),
-        ])
+        merged, _ = combine_reports([("services.csv", services)])
 
         self.assertEqual(len(merged), 2)
 
@@ -350,25 +546,35 @@ class TestReportCombiner(unittest.TestCase):
             "Service Gross A",
             "Service Final A",
         ]
-        upper_case = csv_report(
+        services = csv_report(
             headers,
-            [["U1", "Consultation", "Consultation", "2026-08-01 09:00:00", "100", "90"]],
-        )
-        lower_case = csv_report(
-            headers,
-            [["U1", "consultation", "Consultation", "2026-08-01 09:00:10", "100", "90"]],
+            [
+                ["U1", "Consultation", "Consultation", "2026-08-01 09:00:00", "100", "90"],
+                ["U1", "consultation", "Consultation", "2026-08-01 09:00:10", "100", "90"],
+            ],
         )
 
-        merged, _ = combine_reports([
-            ("first-services.csv", upper_case),
-            ("second-services.csv", lower_case),
-        ])
+        merged, _ = combine_reports([("services.csv", services)])
 
         self.assertEqual(len(merged), 2)
         self.assertCountEqual(
             merged["Service Name"].tolist(), ["Consultation", "consultation"]
         )
         self.assertEqual(merged["Service Amount"].tolist(), [100, 100])
+
+    def test_service_amounts_parse_currency_commas_and_parentheses(self):
+        data = csv_report(
+            [
+                "UHID", "Service Name", "Service Date",
+                "Service Gross Amt", "Service Final Amt",
+            ],
+            [["U1", "Consultation", "2026-08-01", "₹1,234.50", "(900.25)"]],
+        )
+
+        merged, _ = combine_reports([("services.csv", data)])
+
+        self.assertEqual(merged.loc[0, "Service Amount"], 1234.5)
+        self.assertEqual(merged.loc[0, "Service Final Amount"], -900.25)
 
     def test_service_uhid_falls_back_to_patient_name(self):
         data = csv_report(
@@ -479,6 +685,21 @@ class TestReportCombiner(unittest.TestCase):
 
         self.assertEqual(frame.columns.tolist(), headers)
         self.assertEqual(frame.iloc[0]["File Id"], "A1")
+
+    def test_reads_empty_xlsx_with_pyarrow_string_storage(self):
+        headers = admission_headers()
+        workbook = BytesIO()
+        pd.DataFrame([headers]).to_excel(
+            workbook,
+            index=False,
+            header=False,
+        )
+
+        with pd.option_context("mode.string_storage", "pyarrow"):
+            frame = read_raw_file("empty-admissions.xlsx", workbook.getvalue())
+
+        self.assertTrue(frame.empty)
+        self.assertEqual(frame.columns.tolist(), headers)
 
     def test_xlsx_preserves_zero_padded_numeric_visit_identifiers(self):
         def workbook_bytes(headers, row):

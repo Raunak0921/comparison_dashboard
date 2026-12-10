@@ -141,6 +141,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._json_response(
                     dashboard_service.get_dashboard(self._query_dict(request.query))
                 )
+            elif request.path == "/api/room-category-dashboard":
+                self._json_response(
+                    dashboard_service.get_room_category_dashboard(
+                        self._query_dict(request.query)
+                    )
+                )
             elif request.path == "/api/comparison":
                 parameters = self._query_dict(request.query)
                 filters = json.loads(parameters.pop("filters", "{}"))

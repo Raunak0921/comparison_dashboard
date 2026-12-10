@@ -35,25 +35,41 @@ def normalize_department_name(hospital_name, department_name):
     return hospital_aliases.get(department_key, department_name)
 
 
+def _key_series(values):
+    return (
+        values.fillna("")
+        .astype(str)
+        .str.strip()
+        .str.casefold()
+        .str.replace(r"\s+", " ", regex=True)
+        .str.replace(r"\bunit[-_ ]*(\d+)\b", r"unit \1", regex=True)
+        .str.replace(r"\s*([()])\s*", r"\1", regex=True)
+    )
+
+
 def apply_hospital_preferences(frame, hospital_name=None):
     if frame is None or frame.empty or "Dept. Name" not in frame.columns:
         return frame
 
     result = frame.copy()
     if "hospital_name" in result.columns:
-        result["Dept. Name"] = [
-            normalize_department_name(
-                row_hospital if _key(row_hospital) else hospital_name,
-                department,
+        hospital_keys = _key_series(result["hospital_name"])
+        if hospital_name:
+            hospital_keys = hospital_keys.mask(
+                hospital_keys.eq(""), _key(hospital_name)
             )
-            for row_hospital, department in zip(
-                result["hospital_name"], result["Dept. Name"]
-            )
-        ]
     elif hospital_name:
-        result["Dept. Name"] = result["Dept. Name"].map(
-            lambda department: normalize_department_name(
-                hospital_name, department
-            )
+        hospital_keys = pd.Series(
+            _key(hospital_name), index=result.index, dtype="object"
         )
+    else:
+        return result
+
+    department_keys = _key_series(result["Dept. Name"])
+    for hospital_key, preferences in HOSPITAL_PREFERENCES.items():
+        aliases = preferences.get("department_aliases", {})
+        for alias, canonical in aliases.items():
+            matches = hospital_keys.eq(hospital_key) & department_keys.eq(alias)
+            if matches.any():
+                result.loc[matches, "Dept. Name"] = canonical
     return result

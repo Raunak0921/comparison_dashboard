@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#102f49">
   <title>Vedansh Medicare Pvt Ltd · Executive Dashboard</title>
-  <link rel="stylesheet" href="/assets/dashboard.css?v=20261130-period-summary-endpoints-v19">
-  <script src="/assets/dashboard.js?v=20261130-period-summary-endpoints-v19" defer></script>
+  <link rel="stylesheet" href="/assets/dashboard.css?v=20261209-print-pagination-v41">
+  <script src="/assets/dashboard.js?v=20261209-room-category-kpis-v50" defer></script>
   <link rel="stylesheet" href="/assets/prediction.css?v=20261019-interactive-forecast-charts">
   <script src="/assets/prediction.js?v=20261019-opd-services-db-filter" defer></script>
 </head>
@@ -21,6 +21,7 @@
     </a>
     <nav class="view-tabs" aria-label="Dashboard view">
       <button class="view-tab is-active" type="button" data-view="overview" aria-pressed="true">Dashboard</button>
+      <button class="view-tab" type="button" data-view="room-category" aria-pressed="false">Room Category Dashboard</button>
       <button class="view-tab" type="button" data-view="comparison" aria-pressed="false">Comparison Dashboard</button>
       <a class="view-tab module-home-tab" href="/">All modules</a>
     </nav>
@@ -38,8 +39,7 @@
 
   <main class="app-layout">
     <div class="page-shell">
-    <section id="overview-view">
-    <section class="filters-panel dashboard-toolbar" aria-label="Dashboard controls">
+    <section id="dashboard-toolbar" class="filters-panel dashboard-toolbar" aria-label="Dashboard controls">
       <div class="dashboard-toolbar-main">
         <label class="field hospital-filter-field">
           <span>Hospital</span>
@@ -149,6 +149,7 @@
       </p>
     </section>
 
+    <section id="overview-view">
       <div id="kpi-grid" class="kpi-grid" aria-live="polite"></div>
 
       <div class="chart-grid chart-grid-lead">
@@ -277,6 +278,11 @@
           </article>
         </section>
       </div>
+    </section>
+
+    <section id="room-category-view" class="is-hidden" aria-live="polite">
+      <div id="room-category-message" class="panel room-category-message" role="status" hidden></div>
+      <div id="room-category-kpis" class="room-category-kpi-sections"></div>
     </section>
 
     <section id="comparison-view" class="is-hidden">
@@ -416,9 +422,13 @@
         </div>
         <div class="full-view-chart-scroll">
           <div id="chart-full-view-series-legend" class="chart-full-view-series-legend" role="group" aria-label="Chart series" hidden></div>
-          <div class="chart-wrap full-view-chart-wrap">
-            <canvas id="chart-full-view-canvas"></canvas>
+          <div id="chart-full-view-pie-layout" class="pie-chart-full-view-layout" hidden>
+            <div class="chart-wrap full-view-chart-wrap">
+              <canvas id="chart-full-view-canvas"></canvas>
+            </div>
+            <div id="chart-full-view-pie-legend" class="pie-chart-full-view-legend" role="group" aria-label="Pie chart categories"></div>
           </div>
+          <div id="chart-full-view-details" class="pie-chart-full-view-details" hidden></div>
           <div id="comparison-chart-full-view-legend" class="comparison-chart-legend" role="group" aria-label="Comparison chart colors" hidden></div>
           <div id="comparison-chart-full-view" hidden></div>
         </div>

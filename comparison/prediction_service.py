@@ -75,9 +75,10 @@ def _events(frame):
 
     types = (frame["Type"] if "Type" in frame else blank).fillna("").astype(str)
     types = types.str.strip().str.casefold()
-    admission, discharge, opd = (
-        types.eq("admission"), types.eq("discharge"), types.eq("opd")
-    )
+    admission = types.eq("admission")
+    discharge = types.eq("discharge")
+    opd = types.eq("opd")
+    opd_revenue = types.isin(backend.OPD_REVENUE_TYPES)
     name_column = next(
         (column for column in ("Service Name", "Service Type") if column in frame),
         None,
@@ -107,9 +108,9 @@ def _events(frame):
         "discharges": discharge.astype(float),
         "opd": consultation.astype(float),
         "services": service.astype(float),
-        "revenue": amount.where(discharge | opd, 0.0),
+        "revenue": amount.where(discharge | opd_revenue, 0.0),
         "ipd_revenue": amount.where(discharge, 0.0),
-        "opd_revenue": amount.where(opd, 0.0),
+        "opd_revenue": amount.where(opd_revenue, 0.0),
         "bed_days": number("Bed Days").where(discharge, 0.0),
         "credit_due": number("Credit Due").where(discharge, 0.0),
         "service_name": names.where(service, ""),

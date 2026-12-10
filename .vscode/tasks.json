@@ -1,0 +1,15 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Start dashboard (auto-reload)",
+      "type": "shell",
+      "command": "python dev_server.py",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "inAgents": true
+    }
+  ]
+}

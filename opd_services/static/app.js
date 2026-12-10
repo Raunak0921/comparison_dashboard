@@ -154,8 +154,11 @@
   async function loadData() {
     const offlineSnapshot = window.__OPD_SERVICES_OFFLINE__;
     if (offlineSnapshot) {
-      const hasOfflineRecords = Array.isArray(offlineSnapshot.offlineRecords)
-        && (offlineSnapshot.offlineRecords.length > 0 || !offlineSnapshot.data.hasData);
+      const offlineRecords = Array.isArray(offlineSnapshot.offlineRecords)
+        ? offlineSnapshot.offlineRecords
+        : offlineSnapshot.data.offlineRecords;
+      const hasOfflineRecords = Array.isArray(offlineRecords)
+        && (offlineRecords.length > 0 || !offlineSnapshot.data.hasData);
       if (!hasOfflineRecords) {
         if (!state.offlineInitialized) {
           populateHospitals(
@@ -213,7 +216,7 @@
       }
 
       const hospital = $("#hospitalFilter").value || "All Hospitals";
-      const range = offlineDateRange(offlineSnapshot.offlineRecords || [], hospital);
+      const range = offlineDateRange(offlineRecords || [], hospital);
       updateDateControls(range);
       if (state.dateFilterApplied) {
         const startDate = $("#startDate").value;
@@ -236,7 +239,7 @@
       }
 
       state.data = buildOfflineData(
-        offlineSnapshot.offlineRecords || [],
+        offlineRecords || [],
         offlineSnapshot.data.hospitals || [],
         hospital,
         state.dateFilterApplied ? $("#startDate").value : range.start,

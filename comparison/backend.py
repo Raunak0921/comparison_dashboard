@@ -8,7 +8,9 @@ TOTAL_BEDS = 156
 DEFAULT_TARGET = 50_000_000
 NIMMS_MONTHLY_REVENUE_TARGET = 25_500_000
 SURYA_MONTHLY_REVENUE_TARGET = 50_000_000
+VEDANSH_MONTHLY_REVENUE_TARGET = 10_000_000
 PERIOD_OPTIONS = ["1-10 Days", "11-20 Days", "21-31 Days"]
+OPD_REVENUE_TYPES = frozenset({"opd", "emergency", "daycare"})
 
 REQUIRED_COLUMNS = [
     "DOA", "Month", "Dept. Name", "Doctor Name", "Panel Name",
@@ -33,6 +35,22 @@ CANONICAL_COLUMNS = {
     "doctor": "Doctor Name",
     "panel name": "Panel Name",
     "panel": "Panel Name",
+    "room category": "Room Category",
+    "roomcategory": "Room Category",
+    "room type": "Room Category",
+    "roomtype": "Room Category",
+    "ward category": "Room Category",
+    "wardcategory": "Room Category",
+    "ward type": "Room Category",
+    "wardtype": "Room Category",
+    "settlement amount approved": "Settlement Amount Approved",
+    "settlementamountapproved": "Settlement Amount Approved",
+    "settlement approved amount": "Settlement Amount Approved",
+    "settlementapprovedamount": "Settlement Amount Approved",
+    "settlement amount received": "Settlement Amount Received",
+    "settlementamountreceived": "Settlement Amount Received",
+    "settlement received amount": "Settlement Amount Received",
+    "settlementreceivedamount": "Settlement Amount Received",
     "type": "Type",
     "record type": "Type",
     "service name": "Service Name",
@@ -178,6 +196,9 @@ def _canonical_type_name(value):
         "outpatient": "OPD",
         "opd consultation": "OPD",
         "consultation": "OPD",
+        "daycare": "Daycare",
+        "day care": "Daycare",
+        "emergency": "Emergency",
         "discharge": "Discharge",
         "discharges": "Discharge",
     }
@@ -212,16 +233,21 @@ def clean_data(df):
             df[col] = _coerce_datetime(df[col])
 
     numeric_cols = [
-        "Service Amount", "Service Final Amount", "Cash Due", "Credit Due", "Bed Days"
+        "Service Amount", "Service Final Amount", "Cash Due", "Credit Due",
+        "Settlement Amount Approved", "Bed Days"
     ]
     for col in numeric_cols:
         if col not in df.columns:
             df[col] = 0
         df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0)
+    if "Settlement Amount Received" in df.columns:
+        df["Settlement Amount Received"] = pd.to_numeric(
+            df["Settlement Amount Received"], errors="coerce"
+        )
 
     text_cols = [
         "Month", "Dept. Name", "Doctor Name", "Panel Name",
-        "Type", "Service Name", "UHID"
+        "Room Category", "Type", "Service Name", "UHID"
     ]
     for col in text_cols:
         if col in df.columns:
@@ -236,6 +262,19 @@ def clean_data(df):
     return df
 
 
+def opd_revenue_mask(df):
+    if "Type" not in df.columns:
+        return pd.Series(False, index=df.index, dtype=bool)
+    return (
+        df["Type"].fillna("").astype(str).str.strip().str.casefold()
+        .isin(OPD_REVENUE_TYPES)
+    )
+
+
+def opd_revenue_records(df):
+    return df.loc[opd_revenue_mask(df)].copy()
+
+
 def data_date_range(df):
     if "Type" not in df.columns:
         return None, None
@@ -243,8 +282,8 @@ def data_date_range(df):
     report_type = df["Type"].astype(str).str.strip().str.casefold()
     date_series = []
     for type_names, date_column in [
-        (["admission", "opd"], "DOA"),
-        (["discharge"], "DOD"),
+        ({"admission"} | OPD_REVENUE_TYPES, "DOA"),
+        ({"discharge"}, "DOD"),
     ]:
         if date_column not in df.columns:
             continue
@@ -267,7 +306,8 @@ def _period_for_rows(df):
     dates = comparison_event_dates(df)
     day = dates.dt.day
     valid_dates = dates.notna()
-    relevant_rows = report_type.isin(["admission", "opd", "discharge"])
+    event_types = {"admission", "discharge"} | OPD_REVENUE_TYPES
+    relevant_rows = report_type.isin(event_types)
     valid_rows = relevant_rows & valid_dates
     period.loc[valid_rows & day.between(1, 10)] = PERIOD_OPTIONS[0]
     period.loc[valid_rows & day.between(11, 20)] = PERIOD_OPTIONS[1]
@@ -296,10 +336,11 @@ def _month_filter_mask(df, values):
     report_type = df["Type"].astype(str).str.strip().str.casefold()
     mask = pd.Series(False, index=df.index)
     event_dates = comparison_event_dates(df)
-    dated_types = report_type.isin(["admission", "opd", "discharge"])
+    event_types = {"admission", "discharge"} | OPD_REVENUE_TYPES
+    dated_types = report_type.isin(event_types)
     mask |= dated_types & event_dates.dt.month.isin(selected_months)
 
-    other_types = ~report_type.isin(["admission", "opd", "discharge"])
+    other_types = ~report_type.isin(event_types)
     if "Month" in df.columns:
         mask |= other_types & df["Month"].isin(values)
     return mask
@@ -317,7 +358,10 @@ def apply_filters(df, month=None, period=None):
 
 
 def revenue_data(df):
-    return df[df["Type"].isin(["OPD", "Discharge"])].copy()
+    if "Type" not in df.columns:
+        return df.iloc[0:0].copy()
+    types = df["Type"].fillna("").astype(str).str.strip().str.casefold()
+    return df.loc[types.isin(OPD_REVENUE_TYPES | {"discharge"})].copy()
 
 
 def service_final_amounts(df):
@@ -337,11 +381,11 @@ def revenue_totals(df):
     if "Type" not in df.columns:
         return {"discharge": 0.0, "opd": 0.0, "admission": 0.0, "total": 0.0}
 
-    report_type = df["Type"].astype(str).str.strip()
+    report_type = df["Type"].astype(str).str.strip().str.casefold()
     amounts = service_final_amounts(df)
-    discharge_revenue = precise_sum(amounts.loc[report_type.eq("Discharge")])
-    opd_revenue = precise_sum(amounts.loc[report_type.eq("OPD")])
-    admission_revenue = precise_sum(amounts.loc[report_type.eq("Admission")])
+    discharge_revenue = precise_sum(amounts.loc[report_type.eq("discharge")])
+    opd_revenue = precise_sum(amounts.loc[report_type.isin(OPD_REVENUE_TYPES)])
+    admission_revenue = precise_sum(amounts.loc[report_type.eq("admission")])
     return {
         "discharge": discharge_revenue,
         "opd": opd_revenue,
@@ -389,7 +433,7 @@ def calculate_kpis(
 
     opd_consultation = len(opd_consultation_records(df))
 
-    admissions = len(df[df["Type"] == "Admission"])
+    admissions = len(admission_event_records(df))
     discharges = len(discharge_df)
 
     bed_days = pd.to_numeric(
@@ -440,8 +484,14 @@ def monthly_revenue_target(hospital):
         return NIMMS_MONTHLY_REVENUE_TARGET
     if hospital_name == "surya hospital":
         return SURYA_MONTHLY_REVENUE_TARGET
+    if hospital_name == "vedansh hospital":
+        return VEDANSH_MONTHLY_REVENUE_TARGET
     if hospital_name == "all hospitals":
-        return SURYA_MONTHLY_REVENUE_TARGET + NIMMS_MONTHLY_REVENUE_TARGET
+        return (
+            SURYA_MONTHLY_REVENUE_TARGET
+            + NIMMS_MONTHLY_REVENUE_TARGET
+            + VEDANSH_MONTHLY_REVENUE_TARGET
+        )
     return DEFAULT_TARGET
 
 
@@ -561,12 +611,18 @@ def cumulative_revenue_vs_target(
     if not {"Type", "Service Final Amount"}.issubset(df.columns):
         return pd.DataFrame(columns=columns)
 
-    report_type = df["Type"].astype(str).str.strip().str.casefold()
     revenue_parts = []
-    for type_name, date_column in [("discharge", "DOD"), ("opd", "DOA")]:
+    for type_names, date_column in [
+        ({"discharge"}, "DOD"),
+        (OPD_REVENUE_TYPES, "DOA"),
+    ]:
         if date_column not in df.columns:
             continue
-        rows = df[report_type.eq(type_name)].copy()
+        if date_column == "DOD":
+            report_type = df["Type"].fillna("").astype(str).str.strip().str.casefold()
+            rows = df.loc[report_type.isin(type_names)].copy()
+        else:
+            rows = opd_revenue_records(df)
         rows[date_column] = _coerce_datetime(rows[date_column])
         rows = rows.dropna(subset=[date_column])
         if rows.empty:
@@ -653,16 +709,76 @@ def _unique_ipd_breakdown_rows(df, type_name, date_column):
     return rows
 
 
-def admission_discharge(df):
+def admission_event_records(df):
+    if "Type" not in df.columns:
+        return df.iloc[0:0].copy()
+
+    report_type = df["Type"].fillna("").astype(str).str.strip().str.casefold()
+    admissions = df.loc[report_type.eq("admission")].copy()
+    if "DOA" not in df.columns:
+        return admissions
+
+    admissions["DOA"] = _coerce_datetime(admissions["DOA"]).dt.normalize()
+    discharges = df.loc[report_type.eq("discharge")].copy()
+    discharges["DOA"] = _coerce_datetime(discharges["DOA"]).dt.normalize()
+    discharges = discharges.dropna(subset=["DOA"])
+
+    if not discharges.empty and "UHID" in df.columns:
+        admission_uhids = (
+            admissions["UHID"].fillna("").astype(str).str.strip()
+            if "UHID" in admissions.columns
+            else pd.Series("", index=admissions.index, dtype="object")
+        )
+        valid_admissions = admissions["DOA"].notna() & admission_uhids.ne("")
+        admission_keys = set(zip(
+            admission_uhids.loc[valid_admissions],
+            admissions.loc[valid_admissions, "DOA"],
+        ))
+
+        discharge_uhids = discharges["UHID"].fillna("").astype(str).str.strip()
+        discharge_keys = zip(discharge_uhids, discharges["DOA"])
+        represented = pd.Series(
+            [
+                bool(uhid) and (uhid, date) in admission_keys
+                for uhid, date in discharge_keys
+            ],
+            index=discharges.index,
+            dtype=bool,
+        )
+        fallback = discharges.loc[~represented].copy()
+        fallback_uhids = fallback["UHID"].fillna("").astype(str).str.strip()
+        identified = fallback.loc[fallback_uhids.ne("")].drop_duplicates(
+            subset=["UHID", "DOA"], keep="first"
+        )
+        unidentified = fallback.loc[fallback_uhids.eq("")]
+        fallback = pd.concat(
+            [identified, unidentified], ignore_index=True, sort=False
+        )
+    else:
+        fallback = discharges
+
+    fallback["Type"] = "Admission"
+    admission_rows = pd.concat(
+        [admissions, fallback], ignore_index=True, sort=False
+    )
+    return admission_rows.drop(
+        columns=["__comparison_event_date"], errors="ignore"
+    )
+
+
+def admission_discharge(df, admission_rows=None):
     series = []
     missing_date = pd.Timestamp("1900-01-01")
+    admission_rows = (
+        admission_event_records(df) if admission_rows is None else admission_rows
+    )
 
     for type_name, date_column, label in [
         ("admission", "DOA", "Admissions"),
         ("discharge", "DOD", "Discharges"),
     ]:
         if type_name == "admission":
-            rows = df[df["Type"] == "Admission"].copy()
+            rows = admission_rows.copy()
             if date_column not in rows.columns:
                 rows = pd.DataFrame(columns=[date_column, "UHID"])
             else:
@@ -677,10 +793,7 @@ def admission_discharge(df):
                 rows["Date"] = rows[date_column].dt.normalize().fillna(missing_date)
         if rows.empty:
             continue
-        if type_name == "admission":
-            counts = rows.groupby("Date").size().reset_index(name="UHID Count")
-        else:
-            counts = rows.groupby("Date").size().reset_index(name="UHID Count")
+        counts = rows.groupby("Date").size().reset_index(name="UHID Count")
         counts["Type"] = label
         series.append(counts[["Date", "Type", "UHID Count"]])
 
@@ -708,8 +821,11 @@ def discharge_uhid_breakdown(df):
     return result
 
 
-def admission_uhid_breakdown(df):
-    admission = df[df["Type"] == "Admission"].copy()
+def admission_uhid_breakdown(df, admission_rows=None):
+    admission = (
+        admission_event_records(df)
+        if admission_rows is None else admission_rows.copy()
+    )
     if "DOA" not in admission.columns:
         admission = pd.DataFrame(columns=["DOA", "UHID"])
     else:
@@ -803,7 +919,9 @@ def opd_service_records(df):
     if "Type" not in df.columns or "Service Name" not in df.columns:
         return df.iloc[0:0].copy()
 
-    opd = df[df["Type"].astype(str).str.strip().str.casefold() == "opd"].copy()
+    opd = df.loc[
+        df["Type"].fillna("").astype(str).str.strip().str.casefold().eq("opd")
+    ].copy()
     opd["Service Name"] = opd["Service Name"].fillna("").astype(str).str.strip()
     service_names = opd["Service Name"].str.casefold()
     opd = opd[(opd["Service Name"] != "") & (service_names != "consultation")]
@@ -847,7 +965,10 @@ def opd_services_hierarchy(df):
     if not all([type_column, service_type_column, service_name_column]):
         return pd.DataFrame(columns=columns)
 
-    opd = df[df[type_column].astype(str).str.strip().str.casefold() == "opd"].copy()
+    opd = df.loc[
+        df[type_column].fillna("").astype(str).str.strip().str.casefold()
+        .eq("opd")
+    ].copy()
     opd["Service Type"] = opd[service_type_column].fillna("").astype(str).str.strip()
     opd["Service Name"] = opd[service_name_column].fillna("").astype(str).str.strip()
     service_names = opd["Service Name"].str.casefold()
@@ -910,29 +1031,81 @@ def ipd_revenue_breakdown(df):
 
 def panel_performance_outstanding(df):
     ipd = _ipd_flow_rows(df, "discharge", "DOD").copy()
-    empty = pd.DataFrame(columns=["Panel", "IPD Revenue", "Credit Due"])
-    required = {"Panel Name", "Service Final Amount", "Credit Due"}
+    empty = pd.DataFrame(columns=[
+        "Panel", "IPD Revenue", "Settlement Amount Received", "Cash Due",
+        "Credit Due", "Collection", "Pending",
+    ])
+    required = {"Panel Name", "Service Final Amount"}
     if ipd.empty or not required.issubset(ipd.columns):
         return empty
 
     ipd["Panel Name"] = ipd["Panel Name"].fillna("").astype(str).str.strip()
     ipd["Panel Name"] = ipd["Panel Name"].replace("", "Unknown")
     ipd["Service Final Amount"] = service_final_amounts(ipd)
+    has_received_column = "Settlement Amount Received" in ipd.columns
+    received_amounts = (
+        pd.to_numeric(ipd["Settlement Amount Received"], errors="coerce")
+        if has_received_column
+        else pd.Series(float("nan"), index=ipd.index, dtype="float64")
+    )
+    if "__settlement_amount_received_available" in ipd.columns:
+        received_available = ipd[
+            "__settlement_amount_received_available"
+        ].map(
+            lambda value: str(value).strip().casefold()
+            in {"true", "1", "yes", "y"}
+        )
+    else:
+        received_available = pd.Series(
+            has_received_column, index=ipd.index, dtype=bool
+        )
+    cash_due = pd.to_numeric(
+        ipd.get("Cash Due", pd.Series(0, index=ipd.index)),
+        errors="coerce",
+    ).fillna(0)
+    credit_due = pd.to_numeric(
+        ipd.get("Credit Due", pd.Series(0, index=ipd.index)),
+        errors="coerce",
+    ).fillna(0)
+    cash_panel = ipd["Panel Name"].str.casefold().eq("cash")
+    collection = received_amounts.where(
+        received_available & received_amounts.notna(), 0
+    )
+    collection.loc[cash_panel] = (
+        ipd.loc[cash_panel, "Service Final Amount"]
+        - cash_due.loc[cash_panel]
+    )
+    pending = credit_due.where(~cash_panel, cash_due)
+    ipd["Settlement Amount Received"] = received_amounts.fillna(0)
+    ipd["Cash Due"] = cash_due
+    ipd["Credit Due"] = credit_due
+    ipd["Collection"] = collection
+    ipd["Pending"] = pending
 
     return (
         ipd.groupby("Panel Name", as_index=False)
         .agg(
             IPD_Revenue=("Service Final Amount", "sum"),
+            Settlement_Amount_Received=("Settlement Amount Received", "sum"),
+            Collection=("Collection", "sum"),
+            Cash_Due=("Cash Due", "sum"),
             Credit_Due=("Credit Due", "sum"),
+            Pending=("Pending", "sum"),
         )
-        .rename(columns={"Panel Name": "Panel", "IPD_Revenue": "IPD Revenue", "Credit_Due": "Credit Due"})
+        .rename(columns={
+            "Panel Name": "Panel",
+            "IPD_Revenue": "IPD Revenue",
+            "Settlement_Amount_Received": "Settlement Amount Received",
+            "Cash_Due": "Cash Due",
+            "Credit_Due": "Credit Due",
+        })
         .sort_values("IPD Revenue", ascending=False)
     )
 
 
 def format_money_cr(value):
     amount_in_crores = Decimal(str(value or 0)) / Decimal(10_000_000)
-    formatted = f"{amount_in_crores:,.7f}".rstrip("0").rstrip(".")
+    formatted = f"{amount_in_crores:,.7f}"
     return f"₹{formatted} Cr"
 
 
@@ -958,10 +1131,7 @@ def _service_gross_amounts(rows):
 
 
 def opd_gross_and_discount(df):
-    if "Type" not in df.columns:
-        return None, None
-    opd_mask = df["Type"].astype(str).str.strip().str.casefold().eq("opd")
-    opd = df.loc[opd_mask]
+    opd = opd_revenue_records(df)
     gross_amounts = _service_gross_amounts(opd)
     if gross_amounts is None:
         return None, None
@@ -981,14 +1151,16 @@ def insights(df, monthly_target=DEFAULT_TARGET, selected_days=None):
         return empty
 
     types = df["Type"].astype(str).str.strip().str.casefold()
-    revenue_rows = df[types.isin(["opd", "discharge"])].copy()
+    revenue_rows = df[types.isin(OPD_REVENUE_TYPES | {"discharge"})].copy()
     if "Service Final Amount" not in revenue_rows.columns:
         revenue_rows["Service Final Amount"] = 0
     revenue_rows["Service Final Amount"] = pd.to_numeric(
         revenue_rows["Service Final Amount"], errors="coerce"
     ).fillna(0)
     ipd = revenue_rows[types.loc[revenue_rows.index].eq("discharge")].copy()
-    opd = revenue_rows[types.loc[revenue_rows.index].eq("opd")].copy()
+    opd = revenue_rows[
+        types.loc[revenue_rows.index].isin(OPD_REVENUE_TYPES)
+    ].copy()
     ipd_total = float(ipd["Service Final Amount"].sum())
     opd_total = float(opd["Service Final Amount"].sum())
     total_revenue = ipd_total + opd_total
@@ -1131,7 +1303,7 @@ def validate_columns(df):
 
 
 def comparison_event_dates(df):
-    """Get each record's event date: DOA for admission/OPD, DOD for discharge."""
+    """Get event dates: DOA for admission/OPD-like rows, DOD for discharge."""
     if "__comparison_event_date" in df.columns:
         return df["__comparison_event_date"]
 
@@ -1142,8 +1314,8 @@ def comparison_event_dates(df):
 
     report_type = rows["Type"].astype(str).str.strip().str.casefold()
     for type_names, date_column in [
-        (["admission", "opd"], "DOA"),
-        (["discharge"], "DOD"),
+        ({"admission"} | OPD_REVENUE_TYPES, "DOA"),
+        ({"discharge"}, "DOD"),
     ]:
         if date_column not in rows.columns:
             continue

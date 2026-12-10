@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -75,6 +76,22 @@ def _canonicalize_column_name(value):
         "doctor": "Doctor Name",
         "panel name": "Panel Name",
         "panel": "Panel Name",
+        "room category": "Room Category",
+        "roomcategory": "Room Category",
+        "room type": "Room Category",
+        "roomtype": "Room Category",
+        "ward category": "Room Category",
+        "wardcategory": "Room Category",
+        "ward type": "Room Category",
+        "wardtype": "Room Category",
+        "settlement amount approved": "Settlement Amount Approved",
+        "settlementamountapproved": "Settlement Amount Approved",
+        "settlement approved amount": "Settlement Amount Approved",
+        "settlementapprovedamount": "Settlement Amount Approved",
+        "settlement amount received": "Settlement Amount Received",
+        "settlementamountreceived": "Settlement Amount Received",
+        "settlement received amount": "Settlement Amount Received",
+        "settlementreceivedamount": "Settlement Amount Received",
         "type": "Type",
         "record type": "Type",
         "service final amount": "Service Final Amount",
@@ -266,10 +283,18 @@ def _ensure_columns(connection, columns, existing_columns):
 
 
 def _normalise_for_hash(value):
-    if pd.isna(value):
+    if value is None or value is pd.NaT:
         return ""
     if isinstance(value, pd.Timestamp):
         return value.isoformat()
+    if isinstance(value, str):
+        return value
+    if isinstance(value, float):
+        return "" if math.isnan(value) else str(value)
+    if isinstance(value, (int, bool)):
+        return str(value)
+    if bool(pd.isna(value)):
+        return ""
     return str(value)
 
 
@@ -278,11 +303,38 @@ def _record_hash(row, columns, hospital_name, upload_hash, row_number):
         column: _normalise_for_hash(row.get(column))
         for column in columns
     }
+    return _record_hash_from_normalized_values(
+        values, hospital_name, upload_hash, row_number
+    )
+
+
+def _record_hash_from_normalized_values(
+    values, hospital_name, upload_hash, row_number, hash_keys=None
+):
+    values = dict(values)
     values["hospital_name"] = hospital_name
     values["upload_hash"] = upload_hash
     values["row_number"] = row_number
-    payload = json.dumps(values, sort_keys=True, ensure_ascii=True)
+    if hash_keys is None:
+        payload = json.dumps(values, sort_keys=True, ensure_ascii=True)
+    else:
+        payload = json.dumps(
+            {key: values[key] for key in hash_keys},
+            ensure_ascii=True,
+        )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _combined_record_hash(hospital_name, upload_hash, row_number):
+    # The combined dataset is replaced as a unit; upload identity and row position
+    # uniquely identify its rows.
+    identity = "\0".join((
+        "Combined raw reports",
+        hospital_name,
+        upload_hash,
+        str(row_number),
+    ))
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
 
 def _upload_hash(file_bytes):
@@ -328,7 +380,13 @@ def save_hospital_data(df, hospital_name, source_file, file_bytes):
             else str(uuid.uuid4())
         )
         existing_columns = _existing_columns(connection)
-        frame = _prepare_frame(df.copy(), existing_columns)
+        input_frame = df.copy()
+        if "__settlement_amount_received_available" not in input_frame.columns:
+            input_frame["__settlement_amount_received_available"] = any(
+                _canonicalize_column_name(column) == "Settlement Amount Received"
+                for column in input_frame.columns
+            )
+        frame = _prepare_frame(input_frame, existing_columns)
         if frame.empty or not len(frame.columns):
             raise ValueError("The uploaded file has no usable data columns.")
         frame = frame.where(pd.notna(frame), None)
@@ -345,15 +403,28 @@ def save_hospital_data(df, hospital_name, source_file, file_bytes):
                 (dataset_id,),
             )
 
+        hash_keys = tuple(sorted((
+            *columns, "hospital_name", "upload_hash", "row_number"
+        )))
         records = []
-        for row_number, (_, row) in enumerate(frame.iterrows()):
+        for row_number, row_values in enumerate(
+            frame.itertuples(index=False, name=None)
+        ):
+            normalized_values = [
+                _normalise_for_hash(value) for value in row_values
+            ]
             values = {
-                column: _normalise_for_hash(row[column])
-                if row[column] is not None else None
-                for column in columns
+                column: None if value is None else normalized_values[index]
+                for index, (column, value) in enumerate(
+                    zip(columns, row_values)
+                )
             }
-            values["record_hash"] = _record_hash(
-                row, columns, hospital_name, upload_hash, row_number
+            values["record_hash"] = _record_hash_from_normalized_values(
+                dict(zip(columns, normalized_values)),
+                hospital_name,
+                upload_hash,
+                row_number,
+                hash_keys,
             )
             records.append(values)
 
@@ -1007,14 +1078,11 @@ def _replace_raw_dataset(
         f"VALUES ({placeholders})"
     )
     records = []
-    for row_number, (_, row) in enumerate(prepared.iterrows()):
-        values = {
-            column: _normalise_for_hash(row[column])
-            if row[column] is not None else None
-            for column in columns
-        }
-        values["record_hash"] = _record_hash(
-            row, columns, hospital_name, upload_hash, row_number
+    for row_number, row_values in enumerate(
+        prepared.itertuples(index=False, name=None)
+    ):
+        record_hash = _combined_record_hash(
+            hospital_name, upload_hash, row_number
         )
         records.append(
             [
@@ -1024,8 +1092,11 @@ def _replace_raw_dataset(
                 upload_date,
                 upload_hash,
                 dataset_id,
-                values["record_hash"],
-            ] + [values.get(column) for column in columns]
+                record_hash,
+            ] + [
+                None if value is None else _normalise_for_hash(value)
+                for index, value in enumerate(row_values)
+            ]
         )
     connection.executemany(statement, records)
     return len(records)

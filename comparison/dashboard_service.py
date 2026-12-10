@@ -20,11 +20,39 @@ from comparison import backend, database, hospital_preferences, report_combiner
 
 _OFFLINE_ROW_COLUMNS = [
     "DOA", "DOD", "Type", "Month", "Dept. Name", "Doctor Name",
-    "Panel Name", "Service Type", "Service Name", "Service Final Amount",
+    "Panel Name", "Room Category", "Settlement Amount Approved", "Service Type",
+    "Service Name", "Service Final Amount",
     "Cash Due", "Credit Due", "Bed Days", "Service Amount",
+    "Settlement Amount Received", "__settlement_amount_received_available",
 ]
 _REPORT_UPLOAD_LOCK = threading.RLock()
 _KNOWN_HOSPITALS = ("NIMMS Hospital", "Surya Hospital")
+_SURYA_ROOM_CATEGORY_BEDS = {
+    "general": 44,
+    "generalward": 44,
+    "private": 35,
+    "privateward": 35,
+    "icu": 23,
+    "icuward": 23,
+    "hdu": 12,
+    "hduward": 12,
+    "nicu": 11,
+    "nicuward": 11,
+    "ldr": 10,
+    "picu": 8,
+    "dialysis": 2,
+    "dialysisroom": 2,
+    "daylasisroom": 2,
+    "semiprivate": 4,
+    "semiprivateward": 4,
+    "semiprivateroom": 4,
+    "emergency": 7,
+    "emergencyward": 7,
+}
+
+
+def _room_category_capacity_key(value):
+    return re.sub(r"[^a-z0-9]", "", str(value).casefold())
 
 
 def _json_value(value):
@@ -62,6 +90,7 @@ def export_interactive_html():
 
     offline_datasets = []
     offline_rows = []
+    offline_patient_keys = {}
     for item in datasets:
         frame = hospital_preferences.apply_hospital_preferences(
             backend.clean_data(
@@ -69,6 +98,10 @@ def export_interactive_html():
             ),
             item["hospital_name"],
         )
+        if "__settlement_amount_received_available" not in frame.columns:
+            frame["__settlement_amount_received_available"] = (
+                "Settlement Amount Received" in frame.columns
+            )
         date_range = backend.data_date_range(frame)
         offline_datasets.append({
             "dataset_id": item["dataset_id"],
@@ -87,8 +120,13 @@ def export_interactive_html():
                 and frame["Service Name"].fillna("").astype(str).str.strip().ne("").any()
             ),
         })
+        patient_ids = frame.get(
+            "UHID", pd.Series("", index=frame.index, dtype="object")
+        )
         frame = frame.reindex(columns=_OFFLINE_ROW_COLUMNS)
-        for values in frame.itertuples(index=False, name=None):
+        for values, patient_id in zip(
+            frame.itertuples(index=False, name=None), patient_ids
+        ):
             record = [len(offline_datasets) - 1]
             for column, value in zip(_OFFLINE_ROW_COLUMNS, values):
                 if column in {"DOA", "DOD"}:
@@ -97,13 +135,26 @@ def export_interactive_html():
                         if pd.notna(value) else None
                     )
                 elif column in {
-                    "Service Final Amount", "Cash Due", "Credit Due", "Bed Days",
-                    "Service Amount",
+                    "Service Final Amount", "Cash Due", "Credit Due",
+                    "Settlement Amount Approved", "Bed Days", "Service Amount",
                 }:
                     numeric = _json_value(float(value)) if pd.notna(value) else 0
                     record.append(numeric if numeric is not None else 0)
+                elif column == "Settlement Amount Received":
+                    record.append(
+                        _json_value(float(value)) if pd.notna(value) else None
+                    )
                 else:
                     record.append(str(value) if pd.notna(value) else "")
+            patient_id = str(patient_id).strip() if pd.notna(patient_id) else ""
+            if patient_id:
+                patient_key = offline_patient_keys.get(patient_id)
+                if patient_key is None:
+                    patient_key = uuid.uuid4().hex
+                    offline_patient_keys[patient_id] = patient_key
+            else:
+                patient_key = uuid.uuid4().hex
+            record.append(patient_key)
             offline_rows.append(record)
 
     prediction_cache = _offline_prediction_cache(datasets)
@@ -573,17 +624,20 @@ def _dashboard_target_progress(frame, target_by_period, selected_periods=()):
     report_type = frame.get(
         "Type", pd.Series(index=frame.index, dtype="object")
     ).fillna("").astype(str).str.strip().str.casefold()
-    revenue_columns = (
-        ("discharge", "DOD"),
-        ("opd", "DOA"),
+    revenue_rows = (
+        (
+            frame.loc[report_type.eq("discharge")],
+            "DOD",
+        ),
+        (
+            backend.opd_revenue_records(frame),
+            "DOA",
+        ),
     )
-    for type_name, date_column in revenue_columns:
+    for selected_rows, date_column in revenue_rows:
         if date_column not in frame or "Service Final Amount" not in frame:
             continue
-        rows = frame.loc[
-            report_type.eq(type_name),
-            [date_column, "Service Final Amount"],
-        ].copy()
+        rows = selected_rows.loc[:, [date_column, "Service Final Amount"]].copy()
         rows[date_column] = pd.to_datetime(rows[date_column], errors="coerce")
         rows = rows.dropna(subset=[date_column])
         rows["Service Final Amount"] = pd.to_numeric(
@@ -758,18 +812,23 @@ def _sum_records(rows, column):
 
 def _dashboard_charts(frame, kpis, month_filter, monthly_target=None,
                       target_by_period=None, period_filter=(),
-                      yearly_trends=False, selected_days=None):
+                      yearly_trends=False, selected_days=None,
+                      admission_rows=None, monthly_trends=False):
     trend_rows = backend.daily_revenue(frame)
     granularity = (
         "yearly" if yearly_trends else
-        "monthly" if len(trend_rows) > 45 else "daily"
+        "monthly" if monthly_trends or len(trend_rows) > 45 else "daily"
     )
     if not trend_rows.empty:
         trend = _bucket_dates(trend_rows, "DOD", "Revenue", granularity)
     else:
         trend = []
 
-    flow = backend.admission_discharge(frame)
+    admission_rows = (
+        backend.admission_event_records(frame)
+        if admission_rows is None else admission_rows
+    )
+    flow = backend.admission_discharge(frame, admission_rows)
     if not flow.empty:
         flow = flow[flow["Date"].dt.year.ne(1900)].copy()
         if not flow.empty:
@@ -794,11 +853,7 @@ def _dashboard_charts(frame, kpis, month_filter, monthly_target=None,
         .astype(str).str.strip().str.casefold().eq("discharge")
     ]
     discharge_breakdowns = backend.discharge_uhid_breakdown(frame)
-    admissions = frame[
-        frame.get("Type", pd.Series(index=frame.index, dtype="object"))
-        .astype(str).str.strip().str.casefold().eq("admission")
-    ]
-    admission_breakdowns = backend.admission_uhid_breakdown(frame)
+    admission_breakdowns = backend.admission_uhid_breakdown(frame, admission_rows)
     ipd = backend.ipd_revenue_breakdown(frame)
     services = backend.opd_services_breakdown(frame)
     panels = backend.panel_performance_outstanding(frame)
@@ -912,7 +967,7 @@ def _dashboard_charts(frame, kpis, month_filter, monthly_target=None,
         ),
         "granularity": granularity,
         "dischargeCount": len(discharges),
-        "admissionCount": len(admissions),
+        "admissionCount": len(admission_rows),
     }
 
 
@@ -977,6 +1032,250 @@ def get_dashboard(query):
         _data_version(datasets),
         pd.Timestamp.today().strftime("%Y-%m-%d"),
     )
+
+
+def get_room_category_dashboard(query):
+    """Return discharge KPIs and breakdowns for categorized room stays."""
+    dashboard = get_dashboard(query)
+    if not dashboard.get("hasData"):
+        return {
+            "hasData": False,
+            "message": "No hospital data is available for the selected filters.",
+        }
+
+    hospital_name = dashboard["dataset"]["hospital_name"]
+    version = _data_version(_dataset_metadata())
+    frame = (
+        _cached_master_frame(version).copy()
+        if hospital_name == "All Hospitals"
+        else _cached_hospital_frame(hospital_name, version).copy()
+    )
+    selected_range = dashboard.get("selectedRange") or {}
+    if selected_range.get("start") and selected_range.get("end"):
+        frame = backend.filter_comparison_range(
+            frame,
+            selected_range["start"],
+            selected_range["end"],
+        )
+    selected_filters = dashboard.get("filters") or {}
+    frame = backend.apply_filters(
+        frame,
+        month=selected_filters.get("month"),
+        period=selected_filters.get("period"),
+    )
+    selected_days = _dashboard_selected_days(
+        frame,
+        selected_filters.get("month"),
+        selected_filters.get("period"),
+        selected_range.get("start"),
+        selected_range.get("end"),
+    )
+    has_surya_capacity = hospital_name.strip().casefold() == "surya hospital"
+
+    report_types = (
+        frame["Type"].fillna("").astype(str).str.strip().str.casefold()
+        if "Type" in frame
+        else pd.Series("", index=frame.index, dtype="object")
+    )
+    discharges = frame.loc[report_types.eq("discharge")].copy()
+    if "Room Category" not in discharges:
+        discharges["Room Category"] = ""
+    discharges["Room Category"] = (
+        discharges["Room Category"].fillna("").astype(str).str.strip()
+    )
+    discharges = discharges.loc[discharges["Room Category"].ne("")].copy()
+    if discharges.empty:
+        return {
+            "hasData": False,
+            "message": (
+                "No room-category data is available in this date range. "
+                "Upload a discharge report that includes a Room Category column."
+            ),
+            "capacityAvailable": False,
+        }
+
+    def grouped_rows(labels, values):
+        grouped = pd.DataFrame({
+            "label": labels,
+            "value": values,
+        }).groupby("label", as_index=False, sort=False)["value"].sum()
+        grouped = grouped.sort_values(
+            "value", ascending=False, kind="stable"
+        )
+        return _records(grouped)
+
+    categories = discharges["Room Category"]
+    room_categories = sorted(
+        categories.unique(),
+        key=lambda category: (category.casefold() != "general ward", category.casefold()),
+    )
+    revenue = backend.service_final_amounts(discharges)
+    bed_days = pd.to_numeric(
+        discharges.get("Bed Days", pd.Series(0, index=discharges.index)),
+        errors="coerce",
+    ).fillna(0)
+    patient_ids = (
+        discharges.get("UHID", pd.Series("", index=discharges.index))
+        .fillna("").astype(str).str.strip()
+    )
+    discharge_dates = backend._coerce_datetime(
+        discharges.get("DOD", pd.Series("", index=discharges.index))
+    ).dt.normalize().dt.strftime("%Y-%m-%d").fillna("")
+    row_keys = pd.Series(
+        "__row_" + discharges.index.astype(str),
+        index=discharges.index,
+    )
+    patient_keys = patient_ids.where(patient_ids.ne(""), row_keys)
+    stay_dates = discharge_dates.where(
+        discharge_dates.ne(""),
+        "__row_" + discharges.index.astype(str),
+    )
+    patient_stay_keys = patient_keys + "\x1f" + stay_dates
+    patient_count = int(patient_stay_keys.nunique())
+
+    def dimension_labels(column):
+        if column not in discharges:
+            names = pd.Series("", index=discharges.index)
+        else:
+            names = discharges[column].fillna("").astype(str).str.strip()
+        names = names.replace("", "Unknown / Not Assigned")
+        return names + " · " + categories
+
+    category_kpis = []
+    for category in room_categories:
+        category_rows = categories.eq(category)
+        category_discharges = int(category_rows.sum())
+        category_patients = int(patient_stay_keys.loc[category_rows].nunique())
+        category_revenue = backend.precise_sum(revenue.loc[category_rows])
+        category_bed_days = float(bed_days.loc[category_rows].sum())
+        category_bed_capacity = (
+            _SURYA_ROOM_CATEGORY_BEDS.get(_room_category_capacity_key(category))
+            if has_surya_capacity else None
+        )
+        category_kpis.append({
+            "roomCategory": category,
+            "occupancy": (
+                category_bed_days / (category_bed_capacity * selected_days) * 100
+                if category_bed_capacity and selected_days else None
+            ),
+            "bedCapacity": category_bed_capacity,
+            "averageRevenuePerPatient": (
+                category_revenue / category_patients if category_patients else 0
+            ),
+            "averageLengthOfStay": (
+                category_bed_days / category_discharges
+                if category_discharges else 0
+            ),
+            "totalRevenue": category_revenue,
+            "perDayPatientCharge": (
+                category_revenue / category_bed_days if category_bed_days else 0
+            ),
+            "bedDays": category_bed_days,
+            "patients": category_patients,
+            "discharges": category_discharges,
+        })
+
+    def grouped_patient_rows(column):
+        labels = dimension_labels(column)
+        grouped = pd.DataFrame({
+            "label": labels,
+            "patient": patient_stay_keys,
+        }).drop_duplicates().groupby("label", as_index=False, sort=False).size()
+        grouped = grouped.rename(columns={"size": "value"}).sort_values(
+            "value", ascending=False, kind="stable"
+        )
+        return _records(grouped)
+
+    department_names = (
+        discharges["Dept. Name"].fillna("").astype(str).str.strip()
+        if "Dept. Name" in discharges
+        else pd.Series("", index=discharges.index)
+    ).replace("", "Unknown / Not Assigned")
+    department_patients_by_category = []
+    department_discharges_by_category = []
+    for category in room_categories:
+        category_mask = categories.eq(category)
+        grouped = pd.DataFrame({
+            "label": department_names.loc[category_mask],
+            "patient": patient_stay_keys.loc[category_mask],
+        }).drop_duplicates().groupby(
+            "label", as_index=False, sort=False
+        ).size()
+        grouped = grouped.rename(columns={"size": "value"}).sort_values(
+            "value", ascending=False, kind="stable"
+        )
+        department_patients_by_category.append({
+            "roomCategory": category,
+            "rows": _records(grouped),
+        })
+        discharge_counts = pd.DataFrame({
+            "label": department_names.loc[category_mask],
+        }).groupby("label", as_index=False, sort=False).size()
+        discharge_counts = discharge_counts.rename(
+            columns={"size": "value"}
+        ).sort_values("value", ascending=False, kind="stable")
+        department_discharges_by_category.append({
+            "roomCategory": category,
+            "rows": _records(discharge_counts),
+        })
+
+    total_revenue = backend.precise_sum(revenue)
+    total_bed_days = float(bed_days.sum())
+    capacity_available = (
+        has_surya_capacity
+        and selected_days > 0
+        and all(item["bedCapacity"] is not None for item in category_kpis)
+    )
+    if not has_surya_capacity:
+        capacity_message = (
+            "Room-category bed capacities are configured only for Surya Hospital; "
+            "select Surya Hospital to view occupancy."
+        )
+    elif not capacity_available:
+        capacity_message = (
+            "Bed capacity is not configured for every room category in this selection."
+        )
+    else:
+        capacity_message = (
+            "Occupancy is calculated from reported bed days, room-category bed "
+            "capacity, and the selected date range."
+        )
+    return _json_value({
+        "hasData": True,
+        "hospital": hospital_name,
+        "selectedRange": selected_range,
+        "roomCategories": room_categories,
+        "categoryKpis": category_kpis,
+        "capacityAvailable": capacity_available,
+        "capacityMessage": capacity_message,
+        "kpis": {
+            "discharges": len(discharges),
+            "patients": patient_count,
+            "bedDays": total_bed_days,
+            "revenue": total_revenue,
+            "averageLengthOfStay": (
+                total_bed_days / len(discharges) if len(discharges) else 0
+            ),
+            "revenuePerBedDay": (
+                total_revenue / total_bed_days if total_bed_days else 0
+            ),
+            "occupancy": (
+                total_bed_days / (backend.TOTAL_BEDS * selected_days) * 100
+                if has_surya_capacity and selected_days else None
+            ),
+        },
+        "charts": {
+            "dischargesByRoomCategory": grouped_rows(
+                categories, pd.Series(1, index=discharges.index)
+            ),
+            "revenueByRoomCategory": grouped_rows(categories, revenue),
+            "bedDaysByRoomCategory": grouped_rows(categories, bed_days),
+            "patientsByDepartmentRoomCategory": grouped_patient_rows("Dept. Name"),
+            "patientsByDoctorRoomCategory": grouped_patient_rows("Doctor Name"),
+            "departmentPatientsByRoomCategory": department_patients_by_category,
+            "departmentDischargesByRoomCategory": department_discharges_by_category,
+        },
+    })
 
 
 def get_opd_services(query):
@@ -1287,6 +1586,14 @@ def _get_dashboard_cached(
     filtered = backend.apply_filters(
         ranged, month=list(months), period=list(periods)
     )
+    admission_rows = backend.admission_event_records(frame)
+    if start_date and end_date:
+        admission_rows = backend.filter_comparison_range(
+            admission_rows, selected_start, selected_end
+        )
+    admission_rows = backend.apply_filters(
+        admission_rows, month=list(months), period=list(periods)
+    )
     occupancy_rows = filtered.copy()
     if selected_start is not None and selected_end is not None:
         doa_dates = pd.to_datetime(
@@ -1301,6 +1608,7 @@ def _get_dashboard_cached(
         selected_start,
         selected_end,
     )
+    kpis["admissions"] = len(admission_rows)
     selected_days = (
         _dashboard_selected_days(
             filtered, months, periods, selected_start, selected_end
@@ -1334,7 +1642,7 @@ def _get_dashboard_cached(
     )
     kpis["arpp"] = _ratio(kpis["ipd_revenue"], kpis["discharges"])
     kpis["per_day_patient_charge"] = _ratio(
-        kpis["ipd_revenue"], kpis["bed_days"]
+        kpis["revenue"], kpis["bed_days"]
     )
     return _json_value({
         "hasData": True,
@@ -1373,6 +1681,12 @@ def _get_dashboard_cached(
             target_by_period=target_by_period,
             period_filter=periods,
             selected_days=selected_days,
+            admission_rows=admission_rows,
+            monthly_trends=(
+                selected_start is not None
+                and selected_end is not None
+                and (selected_end - selected_start).days + 1 > 45
+            ),
             yearly_trends=(
                 not selected_dataset
                 and not start_date
@@ -1669,8 +1983,7 @@ def _comparison_total_revenue_rows(first, second, labels, dimension):
         if "Type" not in frame or column is None:
             grouped.append({})
             continue
-        report_types = frame["Type"].fillna("").astype(str).str.strip().str.casefold()
-        revenue_rows = frame.loc[report_types.isin({"opd", "discharge"})]
+        revenue_rows = backend.revenue_data(frame)
         if revenue_rows.empty:
             grouped.append({})
             continue
@@ -1852,8 +2165,7 @@ def _comparison_revenue_trend(first, second, mode, filters):
     def values(frame, side):
         if "Type" not in frame:
             return {}
-        report_type = frame["Type"].fillna("").astype(str).str.strip().str.casefold()
-        rows = frame.loc[report_type.isin({"discharge", "opd"})]
+        rows = backend.revenue_data(frame)
         if rows.empty:
             return {}
         dates = pd.to_datetime(backend.comparison_event_dates(rows), errors="coerce")
@@ -1948,7 +2260,7 @@ def _comparison_count_trend(first, second, mode, filters, kind, title_name):
             return backend.opd_consultation_records(frame)
         report_type = frame["Type"].fillna("").astype(str).str.strip().str.casefold()
         if kind == "revenue":
-            return frame.loc[report_type.isin({"discharge", "opd"})]
+            return backend.revenue_data(frame)
         return frame.loc[report_type.eq(kind)]
 
     def counts(frame, start):

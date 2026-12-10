@@ -21,7 +21,7 @@ const comparisonSeriesKey = (index) =>
   COMPARISON_SERIES_KEYS[index] || `period${index + 1}`;
 const comparisonSeriesColor = (index) => {
   const colors = ["#315a78", "#b17a3e", "#168f88"];
-  return colors[index] || `hsl(${(index * 137.508 + 24) % 360} 58% 47%)`;
+  return colors[index] || `hsl(${(index * 137.508 + 24) % 360} 54% 34%)`;
 };
 function comparisonChangeColor(firstValue, lastValue, firstIndex, lastIndex) {
   if (lastValue > firstValue) return comparisonSeriesColor(lastIndex);
@@ -51,8 +51,17 @@ const state = {
 function money(value) {
   const amountInCrores = Number(value || 0) / 10000000;
   return `₹${amountInCrores.toLocaleString("en-IN", {
+    minimumFractionDigits: 7,
     maximumFractionDigits: 7,
   })} Cr`;
+}
+
+function fullCrores(value) {
+  const amountInCrores = Number(value || 0) / 10000000;
+  return `₹${amountInCrores.toLocaleString("en-IN", {
+    minimumFractionDigits: 7,
+    maximumFractionDigits: 7,
+  })}`;
 }
 
 function compactMoney(value) {
@@ -62,7 +71,8 @@ function compactMoney(value) {
 function moneyAxis(value) {
   const amountInCrores = Number(value || 0) / 10000000;
   return `₹${amountInCrores.toLocaleString("en-IN", {
-    maximumFractionDigits: Math.abs(amountInCrores) >= 1 ? 2 : 7,
+    minimumFractionDigits: 7,
+    maximumFractionDigits: 7,
   })} Cr`;
 }
 
@@ -251,10 +261,13 @@ function setView(name) {
     button.classList.toggle("is-active", button.dataset.view === name);
     button.setAttribute("aria-pressed", String(button.dataset.view === name));
   });
+  $("#dashboard-toolbar").classList.toggle("is-hidden", name === "comparison");
   $("#overview-view").classList.toggle("is-hidden", name !== "overview");
+  $("#room-category-view").classList.toggle("is-hidden", name !== "room-category");
   $("#comparison-view").classList.toggle("is-hidden", name !== "comparison");
   updateHeaderDateRange();
   if (name === "overview") scheduleCharts();
+  if (name === "room-category") loadRoomCategoryDashboard();
   if (name === "comparison" && state.comparisonData && !state.comparisonData.isZeroState) {
     scheduleComparisonChart();
   }
@@ -1009,11 +1022,121 @@ async function loadDashboard() {
     state.dashboard = data;
     renderDashboard(data);
     if (restoreRange) await loadDashboard();
+    else if (document.querySelector(".view-tab.is-active")?.dataset.view === "room-category") {
+      await loadRoomCategoryDashboard();
+    }
   } catch (error) {
     toast(error.message, true);
   } finally {
     updateRangeControlVisibility();
   }
+}
+
+async function loadRoomCategoryDashboard() {
+  const filters = selectedFilters();
+  const query = new URLSearchParams({ hospital: filters.hospital });
+  if (filters.range?.start && filters.range?.end) {
+    query.set("startDate", filters.range.start);
+    query.set("endDate", filters.range.end);
+  }
+  const message = $("#room-category-message");
+  message.hidden = true;
+  try {
+    const data = await request(`/api/room-category-dashboard?${query.toString()}`);
+    renderRoomCategoryDashboard(data);
+  } catch (error) {
+    message.textContent = error.message;
+    message.hidden = false;
+    $("#room-category-kpis").replaceChildren();
+    toast(error.message, true);
+  }
+}
+
+function renderRoomCategoryDashboard(data) {
+  const message = $("#room-category-message");
+  const grid = $("#room-category-kpis");
+  grid.replaceChildren();
+  if (!data.hasData) {
+    message.textContent = data.message || "No room-category data is available for this selection.";
+    message.hidden = false;
+    return;
+  }
+
+  if (!Array.isArray(data.categoryKpis)) {
+    message.textContent = (
+      "Per-category KPIs are not available from the dashboard server. "
+      + "Restart the server to load the latest room-category dashboard."
+    );
+    message.hidden = false;
+    return;
+  }
+  if (!data.categoryKpis.length) {
+    message.textContent = "No room-category KPI data is available for this selection.";
+    message.hidden = false;
+    return;
+  }
+
+  const roomCategoryColors = [
+    COLORS.teal, COLORS.blue, COLORS.orange, COLORS.green, COLORS.red,
+    "#7656a5", "#b25278",
+  ];
+  const categoriesByPatientCount = [...data.categoryKpis].sort(
+    (first, second) => Number(second.patients || 0) - Number(first.patients || 0),
+  );
+  const categorySummary = document.createElement("p");
+  categorySummary.className = "room-category-count";
+  categorySummary.textContent = (
+    `Showing all ${categoriesByPatientCount.length} room categories from the selected data, `
+    + "sorted by patient count."
+  );
+  grid.append(categorySummary);
+  categoriesByPatientCount.forEach((category, index) => {
+    const categoryColor = roomCategoryColors[index]
+      || `hsl(${(index * 137.508 + 24) % 360} 54% 40%)`;
+    const section = document.createElement("section");
+    section.className = "room-category-kpi-section";
+    section.style.setProperty("--room-category-color", categoryColor);
+    const heading = document.createElement("h3");
+    heading.className = "room-category-kpi-heading";
+    heading.textContent = category.roomCategory;
+    const cards = document.createElement("div");
+    cards.className = "kpi-grid room-category-kpi-grid";
+    const averageLengthOfStay = Number(category.averageLengthOfStay || 0);
+    const items = [
+      ["Total patients", number(category.patients)],
+      ["Total revenue", money(category.totalRevenue)],
+      ["Average revenue per patient", money(category.averageRevenuePerPatient)],
+      ["Per-day patient charge", money(category.perDayPatientCharge)],
+      ["Average length of stay", `${averageLengthOfStay.toLocaleString("en-IN", {
+        minimumFractionDigits: 1, maximumFractionDigits: 1,
+      })} days`],
+      [
+        "Occupancy",
+        typeof category.occupancy === "number" && Number.isFinite(category.occupancy)
+          ? `${category.occupancy.toFixed(1)}%` : "Unavailable",
+        category.occupancy == null ? data.capacityMessage : null,
+      ],
+    ];
+    items.forEach(([label, value, description]) => {
+      const card = document.createElement("article");
+      card.className = "kpi-card";
+      card.style.setProperty("--accent", categoryColor);
+      if (description) card.title = description;
+      const title = document.createElement("span");
+      title.className = "kpi-label";
+      title.textContent = label;
+      const valueElement = document.createElement("div");
+      valueElement.className = "kpi-value";
+      valueElement.textContent = value;
+      card.append(title, valueElement);
+      cards.append(card);
+    });
+
+    section.append(heading, cards);
+    grid.append(section);
+  });
+  message.textContent = "";
+  message.hidden = true;
 }
 
 function renderNoData() {
@@ -1065,6 +1188,8 @@ function renderKpis(kpis = {}) {
       : "—";
   const showMoney = (value) =>
     typeof value === "number" && Number.isFinite(value) ? money(value) : "—";
+  const showFullMoney = (value) =>
+    typeof value === "number" && Number.isFinite(value) ? `${fullCrores(value)} Cr` : "—";
   const exactNumber = (value) =>
     typeof value === "number" && Number.isFinite(value)
       ? value.toLocaleString("en-IN", { maximumFractionDigits: 8 })
@@ -1084,7 +1209,7 @@ function renderKpis(kpis = {}) {
     ["Credit due", showMoney(kpis.credit_due), COLORS.teal, kpis.credit_due, "currency"],
     ["Average length of stay", `${showNumber(kpis.alos, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${typeof kpis.alos === "number" && Number.isFinite(kpis.alos) ? " days" : ""}`, COLORS.teal, kpis.alos],
     ["ARPP", showMoney(kpis.arpp), COLORS.teal, kpis.arpp, "currency"],
-    ["Per day per patient charge", showMoney(kpis.per_day_patient_charge), COLORS.teal, kpis.per_day_patient_charge, "currency"],
+    ["Per day per patient charge", showFullMoney(kpis.per_day_patient_charge), COLORS.teal, kpis.per_day_patient_charge, "fullCrores"],
     ["Occupancy", `${showNumber(kpis.occupancy, { minimumFractionDigits: 1, maximumFractionDigits: 1 })}${typeof kpis.occupancy === "number" && Number.isFinite(kpis.occupancy) ? "%" : ""}`, COLORS.teal, kpis.occupancy, "percent"],
   ];
   const grid = $("#kpi-grid");
@@ -1093,7 +1218,11 @@ function renderKpis(kpis = {}) {
     const card = document.createElement("article");
     card.className = "kpi-card";
     card.style.setProperty("--accent", accent);
-    card.title = `Actual value: ${kind === "currency" ? exactMoney(actual) : exactNumber(actual)}`;
+    card.title = `Actual value: ${
+      kind === "fullCrores" ? `${fullCrores(actual)} Cr`
+        : kind === "currency" ? exactMoney(actual)
+          : exactNumber(actual)
+    }`;
     const title = document.createElement("span");
     title.className = "kpi-label";
     title.textContent = label;
@@ -1306,6 +1435,8 @@ function drawDashboardCharts(charts) {
     showPercent: false,
     showAverage: true,
     averageTogether: true,
+    pieDescription: "Each slice combines that year's admissions and discharges; click a year to see both.",
+    piePercentageBasis: "of combined total",
   });
   drawBars($("#opd-trend-chart"), charts.opdDaily, {
     color: COLORS.teal, mode: "line",
@@ -1319,17 +1450,296 @@ function drawDashboardCharts(charts) {
   drawPanelPerformanceChart(charts.panels);
 }
 
-function compactDashboardChartRows(rows) {
+function compactDashboardChartRows(rows, maxRows = DASHBOARD_CATEGORY_MAX_ROWS) {
   const categories = Array.isArray(rows) ? rows : [];
-  if (categories.length <= DASHBOARD_CATEGORY_MAX_ROWS) return categories;
+  if (categories.length <= maxRows) return categories;
 
-  const visible = categories.slice(0, DASHBOARD_CATEGORY_MAX_ROWS - 1);
-  const hidden = categories.slice(DASHBOARD_CATEGORY_MAX_ROWS - 1);
+  const visible = categories.slice(0, maxRows - 1);
+  const hidden = categories.slice(maxRows - 1);
   visible.push({
     label: "Others",
     value: hidden.reduce((total, row) => total + Number(row.value || 0), 0),
+    details: hidden,
   });
   return visible;
+}
+
+function chartCategoryColor(index) {
+  const colors = [
+    "#168f88", "#4b86c5", "#e4953f", "#8056a8", "#cf5b61",
+    "#4f9c5d", "#d06b34", "#397b8e", "#b2538d", "#8a8738",
+    "#5365ae", "#a26442",
+  ];
+  if (index < colors.length) return colors[index];
+  return `hsl(${(index * 137.508 + 19) % 360} 62% 46%)`;
+}
+
+function pieRowValue(row) {
+  const amount = Number(row?.value || 0);
+  return Math.max(0, Number(row?.pieValue ?? Math.abs(amount)) || 0);
+}
+
+function pieRowsTotal(rows) {
+  return (rows || []).reduce((total, row) => total + pieRowValue(row), 0);
+}
+
+function pieFullViewDescription(rows, selectedRow, formatter, description = "") {
+  const total = pieRowsTotal(rows);
+  const selectedValue = pieRowValue(selectedRow || {});
+  const percentageBasis = rows.some((row) => Number(row.value) < 0)
+    ? "absolute displayed values; negative values retain their sign"
+    : "displayed values";
+  const descriptionText = description ? ` ${description}` : "";
+  if (!selectedRow) {
+    return `Showing ${rows.length} pie slices. Percentages use ${percentageBasis}.`
+      + `${descriptionText} Click a slice to view its value and details.`;
+  }
+  const share = total > 0 ? selectedValue / total : 0;
+  const detailsCount = selectedRow.details?.length;
+  const categoryText = detailsCount
+    ? `, combining ${detailsCount} categories`
+    : "";
+  return `Selected: ${selectedRow.label}${categoryText} · `
+    + `${formatter(selectedRow.value)} · ${percentLabel(share * 100)} of ${percentageBasis}.`
+    + descriptionText;
+}
+
+function renderPieFullViewDetails(
+  container, rows, selectedRow, formatter, description = "",
+) {
+  container.replaceChildren();
+  if (!selectedRow) {
+    container.hidden = true;
+    return;
+  }
+  container.hidden = false;
+  const total = pieRowsTotal(rows);
+  const summary = document.createElement("p");
+  summary.className = "pie-chart-full-view-summary";
+  summary.textContent = pieFullViewDescription(
+    rows, selectedRow, formatter, description,
+  );
+  container.append(summary);
+
+  const breakdown = selectedRow.breakdown?.length
+    ? selectedRow.breakdown
+    : selectedRow.details;
+  if (!breakdown?.length) return;
+  const list = document.createElement("div");
+  list.className = "pie-chart-category-list";
+  breakdown.forEach((row) => {
+    const entry = document.createElement("div");
+    entry.className = "pie-chart-category-row";
+    const label = document.createElement("span");
+    label.className = "pie-chart-category-label";
+    const labelText = document.createElement("span");
+    labelText.textContent = row.label || "Unknown";
+    label.append(labelText);
+    const value = document.createElement("span");
+    value.className = "pie-chart-category-value";
+    value.textContent = (row.formatter || formatter)(row.value);
+    entry.append(label, value);
+    if (!selectedRow.breakdown?.length) {
+      const share = document.createElement("span");
+      share.className = "pie-chart-category-share";
+      share.textContent = percentLabel(
+        total > 0 ? pieRowValue(row) / total * 100 : 0,
+      );
+      entry.append(share);
+    }
+    list.append(entry);
+  });
+  container.append(list);
+
+}
+
+function pieFullViewRowColor(row, index, rows) {
+  return chartCategoryColor(row.details?.length ? rows.length : index);
+}
+
+function renderPieFullViewLegend(container, rows, selectedRow, formatter, onSelect) {
+  container.replaceChildren();
+  rows.forEach((row, index) => {
+    if (pieRowValue(row) <= 0) return;
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "pie-chart-full-view-legend-item";
+    item.setAttribute("aria-pressed", String(row === selectedRow));
+    item.onclick = () => onSelect(row);
+    const swatch = document.createElement("span");
+    swatch.className = "pie-chart-full-view-legend-swatch";
+    swatch.style.backgroundColor = pieFullViewRowColor(row, index, rows);
+    const label = document.createElement("span");
+    label.className = "pie-chart-full-view-legend-label";
+    label.textContent = row.label || "Unknown";
+    const value = document.createElement("span");
+    value.className = "pie-chart-full-view-legend-value";
+    value.textContent = formatter(row.value);
+    item.append(swatch, label, value);
+    container.append(item);
+  });
+}
+
+function drawPieChart(canvas, rows, options = {}) {
+  const fullRows = Array.isArray(options.fullViewRows)
+    ? options.fullViewRows
+    : Array.isArray(rows) ? rows : [];
+  const formatter = options.formatter || number;
+  const inFullView = Boolean(canvas.closest("#chart-full-view-dialog"));
+  const indexByRow = new Map(fullRows.map((row, index) => [row, index]));
+  const percentageBasis = options.percentageBasis || (
+    fullRows.some((row) => Number(row.value) < 0)
+      ? "of absolute total"
+      : "of displayed total"
+  );
+  const colorForRow = (row, index) => pieFullViewRowColor(
+    row, indexByRow.get(row) ?? index, fullRows,
+  );
+  if (!inFullView) {
+    registerChartFullView(canvas, {
+      type: "pie",
+      rows: fullRows,
+      formatter,
+      description: options.description || "",
+      totalItems: options.totalItems || [],
+      draw(target, allRows, selectedRow, onSliceSelect) {
+        drawPieChart(target, allRows, {
+          ...options,
+          fullViewRows: allRows,
+          selectedRow,
+          onSliceSelect,
+        });
+      },
+    });
+  }
+
+  const { context: ctx, width, height } = setupCanvas(canvas);
+  ctx.clearRect(0, 0, width, height);
+  const sourceRows = Array.isArray(rows) ? rows : [];
+  const total = pieRowsTotal(sourceRows);
+  if (!sourceRows.length || total <= 0 || width < 40 || height < 40) {
+    drawEmpty(ctx, width, height);
+    attachChartTooltip(canvas, []);
+    canvas.onclick = null;
+    canvas.onkeydown = null;
+    canvas.style.cursor = "";
+    canvas.setAttribute("aria-label", "Pie chart has no data to display.");
+    if (!inFullView) {
+      renderChartTotal(
+        canvas.parentElement,
+        options.totalItems || chartTotalItems(
+          sourceRows, options.total, formatter, options.showAverage,
+        ),
+      );
+    }
+    return;
+  }
+
+  const centerX = width / 2;
+  const centerY = height / 2;
+  const radius = Math.max(10, Math.min(width, height) * (inFullView ? 0.44 : 0.46));
+  const hitboxes = [];
+  let startAngle = -Math.PI / 2;
+  sourceRows.forEach((row, index) => {
+    const value = pieRowValue(row);
+    if (value <= 0) return;
+    const sliceStartAngle = startAngle;
+    const sweep = Math.PI * 2 * value / total;
+    const endAngle = startAngle + sweep;
+    const selected = row === options.selectedRow;
+    ctx.beginPath();
+    ctx.moveTo(centerX, centerY);
+    ctx.arc(
+      centerX, centerY, radius,
+      startAngle, endAngle,
+    );
+    ctx.closePath();
+    ctx.fillStyle = colorForRow(row, index);
+    ctx.fill();
+    ctx.strokeStyle = "#fff";
+    ctx.lineWidth = selected ? 3.5 : 1.5;
+    ctx.stroke();
+    hitboxes.push({
+      x: 0,
+      y: 0,
+      width,
+      height,
+      label: row.label || "Unknown",
+      value: Number(row.value || 0),
+      formatter,
+      percentage: value / total * 100,
+      percentageBasis,
+      row,
+      contains(x, y) {
+        const dx = x - centerX;
+        const dy = y - centerY;
+        if (dx * dx + dy * dy > radius * radius) return false;
+        const angle = (Math.atan2(dy, dx) + Math.PI * 2) % (Math.PI * 2);
+        const normalizedStart = (sliceStartAngle + Math.PI * 2) % (Math.PI * 2);
+        return (angle - normalizedStart + Math.PI * 2) % (Math.PI * 2)
+          <= sweep + 0.000001;
+      },
+    });
+    startAngle = endAngle;
+  });
+  attachChartTooltip(canvas, hitboxes);
+  canvas.tabIndex = 0;
+  canvas.style.cursor = "pointer";
+  canvas.setAttribute(
+    "aria-label",
+    `Pie chart with ${sourceRows.length} categories. Click a slice for full details.`,
+  );
+  canvas.onclick = (event) => {
+    const rect = canvas.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    const y = event.clientY - rect.top;
+    const slice = hitboxes.find((item) => item.contains(x, y));
+    if (!slice) return;
+    if (options.onSliceSelect) {
+      options.onSliceSelect(slice.row);
+    } else {
+      openChartFullView(canvas, canvas, slice.row);
+    }
+  };
+  canvas.onkeydown = (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    const selected = options.selectedRow || sourceRows.find((row) => pieRowValue(row) > 0);
+    if (selected && options.onSliceSelect) options.onSliceSelect(selected);
+    else if (selected) openChartFullView(canvas, canvas, selected);
+  };
+
+  if (!inFullView) {
+    renderChartTotal(
+      canvas.parentElement,
+      options.totalItems || chartTotalItems(
+        sourceRows, options.total, formatter, options.showAverage,
+      ),
+    );
+  }
+}
+
+function registerPieChartFullView(canvas, rows, options = {}) {
+  const formatter = options.formatter || number;
+  const totalItems = options.totalItems || [];
+  registerChartFullView(canvas, {
+    type: "pie",
+    rows,
+    formatter,
+    totalItems,
+    description: options.description || "",
+    draw(target, fullRows, selectedRow, onSliceSelect) {
+      drawPieChart(target, fullRows, {
+        fullViewRows: fullRows,
+        formatter,
+        totalItems,
+        description: options.description || "",
+        percentageBasis: options.percentageBasis,
+        selectedRow,
+        onSliceSelect,
+      });
+    },
+  });
 }
 
 function drawTargetProgress(totals = {}) {
@@ -1374,12 +1784,11 @@ function drawTargetProgress(totals = {}) {
 function drawPanelPerformanceChart(panels) {
   const rows = (panels || []).map((panel) => {
     const revenue = Number(panel["IPD Revenue"] || 0);
-    const pending = Number(panel["Credit Due"] || 0);
     return {
       label: panel.Panel || "Unknown",
       revenue,
-      collection: Math.max(0, revenue - pending),
-      pending,
+      collection: Number(panel.Collection || 0),
+      pending: Number(panel.Pending || 0),
     };
   });
   const totals = rows.reduce((result, row) => ({
@@ -1397,6 +1806,9 @@ function drawPanelPerformanceChart(panels) {
     showValueLabelsInFullView: true,
     axisFormatter: moneyAxis,
     totalLabel: "Total",
+    pieValueKey: "revenue",
+    piePercentageBasis: "of total revenue",
+    pieDescription: "Slice size is based on revenue. Cash collection is Service Final Amount minus Cash Due; other panels use Settlement Amount Received. Click a panel to see revenue, collection, and pending.",
   });
 }
 
@@ -1557,22 +1969,12 @@ function chartLabelPlan(rows, chartWidth) {
 }
 
 function drawBars(canvas, rows, options = {}) {
-  registerChartFullView(canvas, {
-    rows: options.fullViewRows || rows || [],
-    horizontal: Boolean(options.horizontal),
-    draw(target, fullRows) {
-      const fullOptions = { ...options };
-      delete fullOptions.fullViewRows;
-      delete fullOptions.layoutHeight;
-      delete fullOptions.showValueLabelsInFullView;
-      if (options.showValueLabelsInFullView) {
-        fullOptions.showValueLabels = true;
-        fullOptions.showAllValueLabels = true;
-      } else if (fullRows.length > 20) {
-        fullOptions.showAllValueLabels = false;
-      }
-      drawBars(target, fullRows, fullOptions);
-    },
+  const fullRows = options.fullViewRows || rows || [];
+  registerPieChartFullView(canvas, rows || [], {
+    formatter: options.formatter,
+    totalItems: chartTotalItems(
+      fullRows, options.total, options.formatter, options.showAverage,
+    ),
   });
   const horizontalLayout = options.horizontal
     ? horizontalBarLayout(canvas, rows || [], options)
@@ -1848,21 +2250,25 @@ function drawHorizontalBars(canvas, ctx, width, height, rows, options, layout) {
 }
 
 function drawGroupedBars(canvas, rows, series, totals = {}, options = {}) {
-  registerChartFullView(canvas, {
-    rows: rows || [],
-    horizontal: false,
-    series,
-    draw(target, fullRows) {
-      const fullOptions = { ...options };
-      delete fullOptions.showValueLabelsInFullView;
-      if (options.showValueLabelsInFullView) {
-        fullOptions.showValueLabels = true;
-        fullOptions.showAllValueLabels = true;
-      } else if (fullRows.length > 20) {
-        fullOptions.showAllValueLabels = false;
-      }
-      drawGroupedBars(target, fullRows, series, totals, fullOptions);
-    },
+  const pieRows = (rows || []).map((row) => {
+    const breakdown = series.map((item) => ({
+      label: item.label || item.key,
+      value: Number(row[item.key] || 0),
+      formatter: item.formatter || series[0]?.formatter || number,
+    }));
+    return {
+      label: row.label || "Unknown",
+      value: options.pieValueKey
+        ? Number(row[options.pieValueKey] || 0)
+        : breakdown.reduce((sum, item) => sum + item.value, 0),
+      breakdown,
+    };
+  });
+  registerPieChartFullView(canvas, pieRows, {
+    formatter: series[0]?.formatter || number,
+    totalItems: groupedChartTotalItems(series, totals, rows || [], options),
+    description: options.pieDescription || "",
+    percentageBasis: options.piePercentageBasis || "of combined total",
   });
   const { context: ctx, width, height } = setupCanvas(canvas);
   ctx.clearRect(0, 0, width, height);
@@ -2043,16 +2449,18 @@ function attachChartTooltip(canvas, hitboxes) {
     const rect = canvas.getBoundingClientRect();
     const x = event.clientX - rect.left;
     const y = event.clientY - rect.top;
-    const point = hitboxes.find((item) =>
-      x >= item.x - 4 && x <= item.x + item.width + 4
-      && y >= item.y - 4 && y <= item.y + item.height + 4
-    );
+    const point = hitboxes.find((item) => item.contains
+      ? item.contains(x, y)
+      : x >= item.x - 4 && x <= item.x + item.width + 4
+        && y >= item.y - 4 && y <= item.y + item.height + 4);
     if (!point) {
       tooltip.classList.remove("is-visible");
       return;
     }
     tooltip.textContent = `${point.label}: ${point.formatter(point.value)}`
-      + (Number.isFinite(point.percentage) ? ` · ${percentLabel(point.percentage)} of total` : "");
+      + (Number.isFinite(point.percentage)
+        ? ` · ${percentLabel(point.percentage)} ${point.percentageBasis || "of total"}`
+        : "");
     tooltip.classList.add("is-visible");
     const maxLeft = Math.max(4, wrapper.clientWidth - tooltip.offsetWidth - 5);
     tooltip.style.left = `${Math.max(4, Math.min(maxLeft, x + 11))}px`;
@@ -2115,6 +2523,9 @@ function prepareChartFullView(title, description, returnFocus) {
   const canvas = $("#chart-full-view-canvas");
   const chartWrap = canvas.parentElement;
   const seriesLegend = $("#chart-full-view-series-legend");
+  const pieLayout = $("#chart-full-view-pie-layout");
+  const pieLegend = $("#chart-full-view-pie-legend");
+  const pieDetails = $("#chart-full-view-details");
   const comparisonChart = $("#comparison-chart-full-view");
   const comparisonLegend = $("#comparison-chart-full-view-legend");
   const total = $("#chart-full-view-total");
@@ -2124,6 +2535,10 @@ function prepareChartFullView(title, description, returnFocus) {
   dialog.onclose = () => {
     canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
     chartWrap.hidden = false;
+    chartWrap.style.height = "";
+    chartWrap.style.flex = "";
+    pieLayout.hidden = true;
+    pieLegend.replaceChildren();
     comparisonChart.hidden = true;
     comparisonChart.replaceChildren();
     comparisonChart.removeAttribute("style");
@@ -2132,6 +2547,8 @@ function prepareChartFullView(title, description, returnFocus) {
     seriesLegend.replaceChildren();
     comparisonLegend.hidden = true;
     comparisonLegend.replaceChildren();
+    pieDetails.hidden = true;
+    pieDetails.replaceChildren();
     total.replaceChildren();
     total.hidden = true;
     hideComparisonTip();
@@ -2141,19 +2558,25 @@ function prepareChartFullView(title, description, returnFocus) {
   return dialog;
 }
 
-function openChartFullView(sourceCanvas, returnFocus) {
+function openChartFullView(sourceCanvas, returnFocus, selectedPieSlice = null) {
   const config = chartFullViewConfigs.get(sourceCanvas);
   if (!config) return;
   const dialog = $("#chart-full-view-dialog");
   const title = sourceCanvas.closest(".chart-card")?.querySelector("h3")?.textContent || "Chart";
   const rows = config.rows;
   const isCategoryChart = config.horizontal;
-  const description =
-    `Showing all ${rows.length} ${isCategoryChart ? "categories" : "data points"}`
-    + (isCategoryChart ? ", including categories grouped under “Others” in the dashboard view." : ".");
+  const description = config.type === "pie"
+    ? pieFullViewDescription(
+      rows, selectedPieSlice, config.formatter, config.description,
+    )
+    : `Showing all ${rows.length} ${isCategoryChart ? "categories" : "data points"}`
+      + (isCategoryChart ? ", including categories grouped under “Others” in the dashboard view." : ".");
   const canvas = $("#chart-full-view-canvas");
   const chartWrap = canvas.parentElement;
   const seriesLegend = $("#chart-full-view-series-legend");
+  const pieLayout = $("#chart-full-view-pie-layout");
+  const pieLegend = $("#chart-full-view-pie-legend");
+  const pieDetails = $("#chart-full-view-details");
   const comparisonChart = $("#comparison-chart-full-view");
   const comparisonLegend = $("#comparison-chart-full-view-legend");
   const total = $("#chart-full-view-total");
@@ -2173,10 +2596,15 @@ function openChartFullView(sourceCanvas, returnFocus) {
     seriesLegend.append(entry);
   });
   seriesLegend.hidden = !config.series?.length;
+  pieDetails.hidden = true;
+  pieDetails.replaceChildren();
+  pieLayout.hidden = config.type !== "pie";
+  pieLegend.replaceChildren();
   comparisonLegend.hidden = true;
   comparisonLegend.replaceChildren();
   chartWrap.hidden = false;
   chartWrap.style.height = "";
+  chartWrap.style.flex = "";
   canvas.style.width = "";
   canvas.setAttribute("aria-label", `${title} full view`);
   total.hidden = false;
@@ -2184,6 +2612,42 @@ function openChartFullView(sourceCanvas, returnFocus) {
   dialog.showModal();
   requestAnimationFrame(() => {
     if (!dialog.open) return;
+    if (config.type === "pie") {
+      chartWrap.style.height = "min(42vh, 360px)";
+      chartWrap.style.flex = "0 0 auto";
+      total.hidden = false;
+      renderTotalItems(total, config.totalItems || []);
+      let activeSlice = selectedPieSlice;
+      const selectSlice = (row) => {
+        activeSlice = row;
+        renderPieFullViewLegend(
+          pieLegend, rows, activeSlice, config.formatter, selectSlice,
+        );
+        $("#chart-full-view-description").textContent =
+          pieFullViewDescription(
+            rows, activeSlice, config.formatter, config.description,
+          );
+        renderPieFullViewDetails(
+          pieDetails, rows, activeSlice, config.formatter, config.description,
+        );
+        config.draw(canvas, rows, activeSlice, selectSlice);
+      };
+      renderPieFullViewLegend(
+        pieLegend, rows, activeSlice, config.formatter, selectSlice,
+      );
+      renderPieFullViewDetails(
+        pieDetails, rows, activeSlice, config.formatter, config.description,
+      );
+      config.draw(canvas, rows, activeSlice, selectSlice);
+      requestAnimationFrame(() => {
+        if (!dialog.open) return;
+        renderPieFullViewDetails(
+          pieDetails, rows, activeSlice, config.formatter, config.description,
+        );
+        config.draw(canvas, rows, activeSlice, selectSlice);
+      });
+      return;
+    }
     if (!isCategoryChart && rows.length > 40) {
       canvas.style.width = `${Math.max(chartWrap.clientWidth, rows.length * 48)}px`;
     }
@@ -2888,10 +3352,37 @@ function setComparisonView(view) {
 }
 
 function comparisonValue(value, kind) {
+  if (kind === "fullCrores") return `${fullCrores(value)} Cr`;
   if (kind === "currency") return money(value);
   if (kind === "percent") return `${Number(value || 0).toFixed(1)}%`;
   if (kind === "days") return `${Number(value || 0).toFixed(2)} days`;
   return number(value);
+}
+
+function comparisonDifference(value, kind) {
+  const amount = Math.abs(Number(value) || 0);
+  if (kind === "fullCrores") return `${fullCrores(amount)} Cr`;
+  if (kind === "currency") return money(amount);
+  if (kind === "percent") return `${amount.toFixed(1)}%`;
+  if (kind === "days") return `${amount.toFixed(2)} days`;
+  return number(amount);
+}
+
+function comparisonPeriodDelta(value, baseline, kind) {
+  const baselineValue = Number(baseline) || 0;
+  const difference = (Number(value) || 0) - baselineValue;
+  const differenceSign = difference > 0 ? "+" : difference < 0 ? "−" : "";
+  const percentChange = baselineValue
+    ? difference / baselineValue * 100
+    : null;
+  const percentSign = percentChange > 0 ? "+" : percentChange < 0 ? "−" : "";
+  return {
+    difference: `${differenceSign}${comparisonDifference(difference, kind)}`,
+    percent: percentChange === null
+      ? "N/A"
+      : `${percentSign}${Math.abs(percentChange).toFixed(1)}%`,
+    tone: difference > 0 ? "is-positive" : difference < 0 ? "is-negative" : "is-neutral",
+  };
 }
 
 const COMPARISON_KPI_ORDER = [
@@ -2918,6 +3409,7 @@ function comparisonMetricValues(data, label) {
 function comparisonKpiMetric(data, metricLabel) {
   const found = (data.metrics || []).find((item) => item.label === metricLabel);
   if (found) {
+    if (metricLabel === "Per day per patient charge") found.kind = "fullCrores";
     if (!found.change) {
       const values = found.values || [found.first, found.second];
       if (values.length >= 2) {
@@ -2936,9 +3428,15 @@ function comparisonKpiMetric(data, metricLabel) {
   const divide = (top, bottom) => top.map((value, index) => (bottom[index] ? value / bottom[index] : 0));
   let derived = null;
   if (metricLabel === "IPD ARPP") derived = divide(values("IPD revenue"), values("Discharges"));
-  else if (metricLabel === "Per day per patient charge") derived = divide(values("IPD revenue"), values("Occupied bed days"));
+  else if (metricLabel === "Per day per patient charge") derived = divide(values("Revenue"), values("Occupied bed days"));
   if (!derived || !derived.length) return null;
-  const metric = { label: metricLabel, kind: "currency", values: derived, first: derived[0], second: derived[derived.length - 1] };
+  const metric = {
+    label: metricLabel,
+    kind: metricLabel === "Per day per patient charge" ? "fullCrores" : "currency",
+    values: derived,
+    first: derived[0],
+    second: derived[derived.length - 1],
+  };
   if (derived.length === 2) {
     if (derived[0]) {
       metric.changeValue = (derived[1] - derived[0]) / derived[0] * 100;
@@ -2981,22 +3479,65 @@ function renderComparisonKpis(data) {
     const values = document.createElement("div");
     values.className = "comparison-values";
     const metricValues = metric.values || [metric.first, metric.second];
-    values.classList.toggle("is-multi-period", metricValues.length > 2);
+    const hasMultipleComparisons = metricValues.length > 2;
+    values.classList.toggle("is-multi-period", hasMultipleComparisons);
     values.style.setProperty("--comparison-value-count", String(metricValues.length));
     metricValues.forEach((metricValue, index) => {
       const item = document.createElement("div");
       item.className = `comparison-value ${comparisonSeriesKey(index)}`;
+      const periodRow = document.createElement("div");
+      periodRow.className = "comparison-period-row";
       const period = document.createElement("span");
+      period.className = "comparison-period-label";
       period.textContent = comparisonPeriodLabel(data, index);
       period.title = data.labels[index];
       period.style.color = comparisonSeriesColor(index);
+      periodRow.append(period);
+      let change = null;
+      if (hasMultipleComparisons && index === 0) {
+        periodRow.classList.add("is-baseline");
+        const baseline = document.createElement("span");
+        baseline.className = "comparison-period-baseline";
+        baseline.textContent = "Baseline";
+        baseline.title = `Baseline period: ${data.labels[0]}`;
+        baseline.setAttribute("aria-label", baseline.title);
+        periodRow.append(baseline);
+      } else if (hasMultipleComparisons) {
+        change = document.createElement("div");
+        change.className = "comparison-period-change";
+        const delta = comparisonPeriodDelta(
+          metricValue,
+          metricValues[0],
+          metric.kind,
+        );
+        change.classList.add(delta.tone);
+        change.title = `Change vs ${data.labels[0]}: ${delta.difference} (${delta.percent})`;
+        const difference = document.createElement("span");
+        difference.className = "comparison-period-difference";
+        difference.textContent = delta.difference;
+        const percent = document.createElement("span");
+        percent.className = "comparison-period-percent";
+        percent.textContent = delta.percent;
+        change.append(difference, percent);
+        change.setAttribute("aria-label", change.title);
+      }
       const value = document.createElement("strong");
       value.textContent = comparisonValue(metricValue, metric.kind);
-      item.append(period, value);
+      item.append(periodRow, value);
+      if (change) item.append(change);
       values.append(item);
     });
     card.append(label, values);
-    if (metric.change) {
+    if (metric.change && metricValues.length === 2) {
+      const changeRow = document.createElement("div");
+      changeRow.className = "comparison-kpi-change-row";
+      const difference = metricValues[metricValues.length - 1] - metricValues[0];
+      const differenceBadge = document.createElement("span");
+      differenceBadge.className = "comparison-difference";
+      differenceBadge.textContent = comparisonDifference(difference, metric.kind);
+      differenceBadge.title = `Absolute difference: ${differenceBadge.textContent}`;
+      differenceBadge.setAttribute("aria-label", differenceBadge.title);
+
       const change = document.createElement("span");
       change.className = "comparison-change";
       if (metric.change === "N/A") change.classList.add("neutral");
@@ -3009,8 +3550,10 @@ function renderComparisonKpis(data) {
           lastMetricIndex,
         )
         : COLORS.muted;
-      change.textContent = metric.change;
-      card.append(change);
+      change.textContent = metric.change.replace(/^[+\-−]\s*/, "");
+      differenceBadge.style.color = change.style.color;
+      changeRow.append(differenceBadge, change);
+      card.append(changeRow);
     }
     grid.append(card);
   });
