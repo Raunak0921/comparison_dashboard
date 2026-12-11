@@ -474,12 +474,6 @@
         valueKey: "value",
         kind: "money",
       },
-      reportTypes: {
-        title: "Revenue by service category",
-        rows: charts.reportTypes || [],
-        valueKey: "value",
-        kind: "money",
-      },
       services: {
         title: "Revenue by service",
         rows: charts.services || [],
@@ -492,7 +486,6 @@
 
   function renderVisibleCharts() {
     [
-      ["reportTypes", "#reportTypesChart"],
       ["serviceTypes", "#serviceTypesChart"],
       ["services", "#servicesChart"],
       ["groupRevenue", "#groupRevenueChart"],
