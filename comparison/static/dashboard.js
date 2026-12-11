@@ -1,4 +1,4 @@
-﻿"use strict";
+"use strict";
 
 const COLORS = {
   navy: "#102f49",
@@ -44,6 +44,7 @@ const state = {
   comparisonMoverDimension: "departments",
   comparisonView: "numbers",
   comparisonLoading: false,
+  comparisonOptionsRequestId: 0,
   appliedRange: null,
   rangeHospital: null,
 };
@@ -256,12 +257,29 @@ function selectedFilters() {
   };
 }
 
+function configureRoomCategoryHospitalFilter(isRoomCategory) {
+  const hospitalSelect = $("#hospital-select");
+  const allHospitalsOption = [...hospitalSelect.options].find(
+    (option) => option.value === "All Hospitals",
+  );
+  if (allHospitalsOption) {
+    allHospitalsOption.hidden = isRoomCategory;
+    allHospitalsOption.disabled = isRoomCategory;
+  }
+  if (isRoomCategory && hospitalSelect.value === "All Hospitals") {
+    hospitalSelect.value = "Surya Hospital";
+    hospitalSelect.dispatchEvent(new Event("change"));
+  }
+}
+
 function setView(name) {
   document.querySelectorAll(".view-tab").forEach((button) => {
     button.classList.toggle("is-active", button.dataset.view === name);
     button.setAttribute("aria-pressed", String(button.dataset.view === name));
   });
   $("#dashboard-toolbar").classList.toggle("is-hidden", name === "comparison");
+  $("#upload-management").classList.toggle("is-hidden", name === "room-category");
+  configureRoomCategoryHospitalFilter(name === "room-category");
   $("#overview-view").classList.toggle("is-hidden", name !== "overview");
   $("#room-category-view").classList.toggle("is-hidden", name !== "room-category");
   $("#comparison-view").classList.toggle("is-hidden", name !== "comparison");
@@ -454,10 +472,10 @@ function bindEvents() {
     createComparisonFields();
     renderComparison(zeroComparisonData());
   });
-  $("#comparison-hospital").addEventListener("change", () => {
+  $("#comparison-hospital").addEventListener("change", async () => {
     syncComparisonModeChoices();
-    createComparisonFields();
     renderComparison(zeroComparisonData());
+    await loadComparisonOptions(true, $("#comparison-hospital").value);
   });
   $("#apply-comparison").addEventListener("click", loadComparison);
   $("#comparison-view-mode").addEventListener("change", (event) => {
@@ -1083,13 +1101,6 @@ function renderRoomCategoryDashboard(data) {
   const categoriesByPatientCount = [...data.categoryKpis].sort(
     (first, second) => Number(second.patients || 0) - Number(first.patients || 0),
   );
-  const categorySummary = document.createElement("p");
-  categorySummary.className = "room-category-count";
-  categorySummary.textContent = (
-    `Showing all ${categoriesByPatientCount.length} room categories from the selected data, `
-    + "sorted by patient count."
-  );
-  grid.append(categorySummary);
   categoriesByPatientCount.forEach((category, index) => {
     const categoryColor = roomCategoryColors[index]
       || `hsl(${(index * 137.508 + 24) % 360} 54% 40%)`;
@@ -1102,6 +1113,10 @@ function renderRoomCategoryDashboard(data) {
     const cards = document.createElement("div");
     cards.className = "kpi-grid room-category-kpi-grid";
     const averageLengthOfStay = Number(category.averageLengthOfStay || 0);
+    const occupancy = Number(category.occupancy);
+    const occupancyText = occupancy > 0 && occupancy < 0.01
+      ? "<0.01%"
+      : `${occupancy.toFixed(occupancy < 1 ? 2 : 1)}%`;
     const items = [
       ["Total patients", number(category.patients)],
       ["Total revenue", money(category.totalRevenue)],
@@ -1113,7 +1128,7 @@ function renderRoomCategoryDashboard(data) {
       [
         "Occupancy",
         typeof category.occupancy === "number" && Number.isFinite(category.occupancy)
-          ? `${category.occupancy.toFixed(1)}%` : "Unavailable",
+          ? occupancyText : "Unavailable",
         category.occupancy == null ? data.capacityMessage : null,
       ],
     ];
@@ -1299,9 +1314,9 @@ function legacyInsightItems(insights, charts, kpis) {
       label: "Credit due pending",
       value: `${money(pending)}${panelBilling ? ` (${insightShare(pending, panelBilling)} of IPD billing)` : ""}`,
     },
-    { icon: "🧾", label: "OPD gross amount", value: money(kpis.opd_gross_amount) },
-    { icon: "✅", label: "OPD final amount (received)", value: money(opdRevenue) },
-    { icon: "🏷️", label: "OPD discount / concession", value: money(kpis.opd_discount) },
+    { icon: "🧾", label: "OPD, emergency & daycare gross amount", value: money(kpis.opd_gross_amount) },
+    { icon: "✅", label: "OPD, emergency & daycare final amount", value: money(opdRevenue) },
+    { icon: "🏷️", label: "OPD, emergency & daycare discount / concession", value: money(kpis.opd_discount) },
   ];
 }
 
@@ -2880,6 +2895,9 @@ async function refreshOptions(selectedHospital = null) {
       ? previousHospital
       : "All Hospitals";
   addOptions($("#hospital-select"), hospitalChoices, { selected: hospital });
+  configureRoomCategoryHospitalFilter(
+    document.querySelector(".view-tab.is-active")?.dataset.view === "room-category",
+  );
   if (hospital !== previousHospital) {
     state.appliedRange = null;
     state.rangeHospital = null;
@@ -2897,11 +2915,10 @@ async function refreshOptions(selectedHospital = null) {
     selected: $("#comparison-hospital").value || "All Hospitals",
   });
   syncComparisonModeChoices();
-  if (Array.isArray(options.comparison?.years)) {
-    state.comparisonOptionsLoaded = true;
-  } else if (state.comparisonOptionsLoaded) {
-    state.options.comparison = await request("/api/comparison/options");
-  }
+  await loadComparisonOptions(
+    true,
+    $("#comparison-hospital").value || "All Hospitals",
+  );
   createComparisonFields();
   await Promise.all([loadUploads(), loadDashboard()]);
 }
@@ -3115,20 +3132,33 @@ function createComparisonFields() {
   }
 }
 
-async function loadComparisonOptions(refresh = false) {
-  if (state.comparisonOptionsLoading) return;
+async function loadComparisonOptions(refresh = false, hospital = null) {
   if (state.comparisonOptionsLoaded && !refresh) return;
+  const requestId = state.comparisonOptionsRequestId + 1;
+  state.comparisonOptionsRequestId = requestId;
   state.comparisonOptionsLoading = true;
   $("#apply-comparison").disabled = true;
   try {
-    state.options.comparison = await request("/api/comparison/options");
+    const selectedHospital = hospital
+      || $("#comparison-hospital").value
+      || "All Hospitals";
+    const query = new URLSearchParams({ hospital: selectedHospital });
+    const comparisonOptions = await request(
+      `/api/comparison/options?${query.toString()}`,
+    );
+    if (requestId !== state.comparisonOptionsRequestId) return;
+    state.options.comparison = comparisonOptions;
     state.comparisonOptionsLoaded = true;
     createComparisonFields();
   } catch (error) {
-    toast(error.message, true);
+    if (requestId === state.comparisonOptionsRequestId) {
+      toast(error.message, true);
+    }
   } finally {
-    state.comparisonOptionsLoading = false;
-    $("#apply-comparison").disabled = false;
+    if (requestId === state.comparisonOptionsRequestId) {
+      state.comparisonOptionsLoading = false;
+      $("#apply-comparison").disabled = false;
+    }
   }
 }
 

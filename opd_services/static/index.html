@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#102f49">
   <title>OPD Services - Vedansh Medicare</title>
   <link rel="stylesheet" href="/opd-services/styles.css">
-  <script src="/opd-services/app.js?v=offline-filters-4" defer></script>
+  <script src="/opd-services/app.js?v=service-date-5" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -71,6 +71,13 @@
     </section>
 
     <section class="chart-grid" aria-label="OPD charts">
+      <article class="panel chart-card chart-card-report-type">
+        <div class="section-heading">
+          <div><p class="eyebrow">REVENUE BY CATEGORY</p><h2>OPD, emergency &amp; daycare</h2></div>
+          <button class="chart-full-button" type="button" data-full-chart="reportTypes">Full view</button>
+        </div>
+        <div class="bar-chart" id="reportTypesChart"></div>
+      </article>
       <article class="panel chart-card chart-card-revenue-breakdown">
         <div class="section-heading">
           <div><p class="eyebrow">REVENUE BREAKDOWN</p><h2 id="revenueChartTitle">Revenue by department</h2></div>

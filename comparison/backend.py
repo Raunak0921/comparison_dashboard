@@ -4,13 +4,16 @@ from decimal import Decimal
 
 import pandas as pd
 
-TOTAL_BEDS = 156
+TOTAL_BEDS = 182
+NIMMS_TOTAL_BEDS = 61
+VEDANSH_TOTAL_BEDS = 90
+ALL_HOSPITALS_TOTAL_BEDS = TOTAL_BEDS + NIMMS_TOTAL_BEDS + VEDANSH_TOTAL_BEDS
 DEFAULT_TARGET = 50_000_000
 NIMMS_MONTHLY_REVENUE_TARGET = 25_500_000
 SURYA_MONTHLY_REVENUE_TARGET = 50_000_000
 VEDANSH_MONTHLY_REVENUE_TARGET = 10_000_000
 PERIOD_OPTIONS = ["1-10 Days", "11-20 Days", "21-31 Days"]
-OPD_REVENUE_TYPES = frozenset({"opd", "emergency", "daycare"})
+OPD_REVENUE_TYPES = frozenset({"opd", "service", "emergency", "daycare"})
 
 REQUIRED_COLUMNS = [
     "DOA", "Month", "Dept. Name", "Doctor Name", "Panel Name",
@@ -26,6 +29,8 @@ CANONICAL_COLUMNS = {
     "admissiondate": "DOA",
     "date of admission": "DOA",
     "doa": "DOA",
+    "service date": "Service Date",
+    "servicedate": "Service Date",
     "month": "Month",
     "dept name": "Dept. Name",
     "department": "Dept. Name",
@@ -228,7 +233,7 @@ def clean_data(df):
         }
         df["Type"] = df["Type"].map(type_names).fillna("")
 
-    for col in ["DOA", "DOD"]:
+    for col in ["DOA", "DOD", "Service Date"]:
         if col in df.columns:
             df[col] = _coerce_datetime(df[col])
 
@@ -279,21 +284,7 @@ def data_date_range(df):
     if "Type" not in df.columns:
         return None, None
 
-    report_type = df["Type"].astype(str).str.strip().str.casefold()
-    date_series = []
-    for type_names, date_column in [
-        ({"admission"} | OPD_REVENUE_TYPES, "DOA"),
-        ({"discharge"}, "DOD"),
-    ]:
-        if date_column not in df.columns:
-            continue
-        rows = df[report_type.isin(type_names)]
-        if not rows.empty:
-            date_series.append(_coerce_datetime(rows[date_column]))
-    if not date_series:
-        return None, None
-
-    dates = pd.concat(date_series, ignore_index=True).dropna()
+    dates = comparison_event_dates(df).dropna()
     if dates.empty:
         return None, None
     return dates.min(), dates.max()
@@ -398,7 +389,7 @@ def opd_consultation_records(df):
     if "Type" not in df.columns:
         return df.iloc[0:0].copy()
     report_type = df["Type"].fillna("").astype(str).str.strip().str.casefold()
-    opd_rows = report_type.eq("opd")
+    opd_rows = report_type.isin({"opd", "service"})
     service_type_values = (
         df["Service Type"].fillna("").astype(str).str.strip().str.casefold()
         if "Service Type" in df.columns
@@ -480,11 +471,11 @@ def calculate_kpis(
 
 def monthly_revenue_target(hospital):
     hospital_name = str(hospital).strip().casefold()
-    if hospital_name == "nimms hospital":
+    if hospital_name.startswith("nimms hospital"):
         return NIMMS_MONTHLY_REVENUE_TARGET
-    if hospital_name == "surya hospital":
+    if hospital_name.startswith("surya hospital"):
         return SURYA_MONTHLY_REVENUE_TARGET
-    if hospital_name == "vedansh hospital":
+    if hospital_name.startswith("vedansh hospital"):
         return VEDANSH_MONTHLY_REVENUE_TARGET
     if hospital_name == "all hospitals":
         return (
@@ -495,22 +486,26 @@ def monthly_revenue_target(hospital):
     return DEFAULT_TARGET
 
 
+def total_beds_for_hospital(hospital):
+    hospital_key = re.sub(r"[^a-z0-9]", "", str(hospital).casefold())
+    if hospital_key.startswith("nimmshospital"):
+        return NIMMS_TOTAL_BEDS
+    if hospital_key.startswith("vedanshhospital"):
+        return VEDANSH_TOTAL_BEDS
+    if hospital_key == "allhospitals":
+        return ALL_HOSPITALS_TOTAL_BEDS
+    return TOTAL_BEDS
+
+
 def calculate_dashboard_metrics(
     filtered_df,
     hospital,
     period_start=None,
     period_end=None,
 ):
-    hospital_name = str(hospital).strip().casefold()
-    if hospital_name == "nimms hospital":
-        total_beds = 50
-    elif hospital_name == "all hospitals":
-        total_beds = 206
-    else:
-        total_beds = TOTAL_BEDS
     kpis = calculate_kpis(
         filtered_df,
-        total_beds,
+        total_beds_for_hospital(hospital),
         monthly_revenue_target(hospital),
         period_start,
         period_end,
@@ -611,24 +606,20 @@ def cumulative_revenue_vs_target(
     if not {"Type", "Service Final Amount"}.issubset(df.columns):
         return pd.DataFrame(columns=columns)
 
+    report_type = df["Type"].fillna("").astype(str).str.strip().str.casefold()
     revenue_parts = []
-    for type_names, date_column in [
-        ({"discharge"}, "DOD"),
-        (OPD_REVENUE_TYPES, "DOA"),
-    ]:
-        if date_column not in df.columns:
-            continue
-        if date_column == "DOD":
-            report_type = df["Type"].fillna("").astype(str).str.strip().str.casefold()
-            rows = df.loc[report_type.isin(type_names)].copy()
-        else:
-            rows = opd_revenue_records(df)
-        rows[date_column] = _coerce_datetime(rows[date_column])
-        rows = rows.dropna(subset=[date_column])
+    for selected_rows in (
+        df.loc[report_type.eq("discharge")],
+        opd_revenue_records(df),
+    ):
+        rows = selected_rows.copy()
+        rows["_revenue_date"] = comparison_event_dates(rows)
+        rows["_revenue_date"] = _coerce_datetime(rows["_revenue_date"])
+        rows = rows.dropna(subset=["_revenue_date"])
         if rows.empty:
             continue
         rows["Period"] = pd.cut(
-            rows[date_column].dt.day,
+            rows["_revenue_date"].dt.day,
             bins=[0, 10, 20, 31],
             labels=PERIOD_OPTIONS,
         )
@@ -865,10 +856,13 @@ def opd_uhid_breakdown(df):
     consultation = opd_consultation_records(df)
     total = len(consultation)
 
-    if "DOA" in consultation.columns:
+    if "DOA" in consultation.columns or "Service Date" in consultation.columns:
         daily = consultation.copy()
-        daily["DOA"] = _coerce_datetime(daily["DOA"])
-        daily["Date"] = daily["DOA"].dt.normalize().fillna(pd.Timestamp("1900-01-01"))
+        daily["Date"] = (
+            comparison_event_dates(daily)
+            .dt.normalize()
+            .fillna(pd.Timestamp("1900-01-01"))
+        )
         daily = (
             daily.groupby("Date")
             .size()
@@ -919,9 +913,8 @@ def opd_service_records(df):
     if "Type" not in df.columns or "Service Name" not in df.columns:
         return df.iloc[0:0].copy()
 
-    opd = df.loc[
-        df["Type"].fillna("").astype(str).str.strip().str.casefold().eq("opd")
-    ].copy()
+    report_type = df["Type"].fillna("").astype(str).str.strip().str.casefold()
+    opd = df.loc[report_type.isin(OPD_REVENUE_TYPES)].copy()
     opd["Service Name"] = opd["Service Name"].fillna("").astype(str).str.strip()
     service_names = opd["Service Name"].str.casefold()
     opd = opd[(opd["Service Name"] != "") & (service_names != "consultation")]
@@ -1261,12 +1254,12 @@ def insights(df, monthly_target=DEFAULT_TARGET, selected_days=None):
         },
         {
             "icon": "🧾",
-            "label": "OPD gross amount",
+            "label": "OPD, emergency & daycare gross amount",
             "value": _insight_money(opd_gross) if opd_gross is not None else "—",
         },
         {
             "icon": "✅",
-            "label": "OPD final amount (received)",
+            "label": "OPD, emergency & daycare final amount",
             "value": (
                 f"{_insight_money(opd_total)} ({share(opd_total, opd_gross):.0f}% of gross)"
                 if opd_gross is not None and opd_gross > 0 else _insight_money(opd_total)
@@ -1274,7 +1267,7 @@ def insights(df, monthly_target=DEFAULT_TARGET, selected_days=None):
         },
         {
             "icon": "🏷️",
-            "label": "OPD discount / concession",
+            "label": "OPD, emergency & daycare discount / concession",
             "value": (
                 f"{_insight_money(discount)} ({share(discount, opd_gross):.0f}% of gross)"
                 if discount is not None and opd_gross and discount > 0 else (
@@ -1303,7 +1296,7 @@ def validate_columns(df):
 
 
 def comparison_event_dates(df):
-    """Get event dates: DOA for admission/OPD-like rows, DOD for discharge."""
+    """Get event dates, using Service Date for OPD-like rows when available."""
     if "__comparison_event_date" in df.columns:
         return df["__comparison_event_date"]
 
@@ -1313,14 +1306,29 @@ def comparison_event_dates(df):
         return dates
 
     report_type = rows["Type"].astype(str).str.strip().str.casefold()
-    for type_names, date_column in [
-        ({"admission"} | OPD_REVENUE_TYPES, "DOA"),
-        ({"discharge"}, "DOD"),
-    ]:
-        if date_column not in rows.columns:
-            continue
-        type_mask = report_type.isin(type_names)
-        dates.loc[type_mask] = _coerce_datetime(rows.loc[type_mask, date_column])
+    admission_mask = report_type.eq("admission")
+    if "DOA" in rows.columns:
+        dates.loc[admission_mask] = _coerce_datetime(
+            rows.loc[admission_mask, "DOA"]
+        )
+
+    opd_mask = report_type.isin(OPD_REVENUE_TYPES)
+    if opd_mask.any():
+        opd_dates = pd.Series(pd.NaT, index=rows.index, dtype="datetime64[ns]")
+        if "Service Date" in rows.columns:
+            opd_dates.loc[opd_mask] = _coerce_datetime(
+                rows.loc[opd_mask, "Service Date"]
+            )
+        if "DOA" in rows.columns:
+            legacy_dates = _coerce_datetime(rows.loc[opd_mask, "DOA"])
+            opd_dates.loc[opd_mask] = opd_dates.loc[opd_mask].fillna(legacy_dates)
+        dates.loc[opd_mask] = opd_dates.loc[opd_mask]
+
+    discharge_mask = report_type.eq("discharge")
+    if "DOD" in rows.columns:
+        dates.loc[discharge_mask] = _coerce_datetime(
+            rows.loc[discharge_mask, "DOD"]
+        )
     return dates
 
 
@@ -1336,25 +1344,28 @@ def filter_by_year_month(df, year=None, month=None):
         return df.copy()
     rows = df.copy()
     mask = pd.Series(True, index=rows.index)
+    event_dates = comparison_event_dates(rows)
     if year is not None:
-        date_mask = pd.Series(False, index=rows.index)
-        date_found = False
-        for date_column in ["DOA", "DOD"]:
-            if date_column in rows.columns:
-                date_found = True
-                date_mask |= _coerce_datetime(rows[date_column]).dt.year.eq(int(year))
-        if not date_found:
+        date_mask = event_dates.dt.year.eq(int(year))
+        if not date_mask.any() and event_dates.isna().all():
             date_mask = pd.Series(True, index=rows.index)
         mask &= date_mask
 
     if month is not None and month != "All Months":
         month_value = str(month).strip().title()
-        month_mask = pd.Series(False, index=rows.index)
+        month_mask = event_dates.dt.strftime("%B").eq(month_value)
         if "Month" in rows.columns:
-            month_mask |= rows["Month"].fillna("").astype(str).str.strip().str.title().eq(month_value)
-        for date_column in ["DOA", "DOD"]:
-            if date_column in rows.columns:
-                month_mask |= _coerce_datetime(rows[date_column]).dt.strftime("%B").eq(month_value)
+            report_type = (
+                rows["Type"].fillna("").astype(str).str.strip().str.casefold()
+                if "Type" in rows else pd.Series("", index=rows.index)
+            )
+            other_types = ~report_type.isin(
+                {"admission", "discharge"} | OPD_REVENUE_TYPES
+            )
+            month_mask |= (
+                other_types
+                & rows["Month"].fillna("").astype(str).str.strip().str.title().eq(month_value)
+            )
         mask &= month_mask
 
     return rows.loc[mask].copy()

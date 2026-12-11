@@ -184,7 +184,10 @@ class ModuleSelectionRouteTests(unittest.TestCase):
                         body,
                     )
                     self.assertIn("parseCsv", body)
-                    self.assertIn('row.Type || "").trim().toLowerCase() !== "opd"', body)
+                    self.assertIn(
+                        '["opd", "service", "emergency", "daycare"].includes(type)',
+                        body,
+                    )
 
     def test_pharmacy_server_serves_its_assets_from_its_package(self):
         httpd = ThreadingHTTPServer(
@@ -348,7 +351,7 @@ class ModuleSelectionRouteTests(unittest.TestCase):
                     self.assertIn("OPD Services", page)
                     self.assertIn("/opd-services/app.js", page)
                     self.assertIn(
-                        'src="/opd-services/app.js?v=offline-filters-4" defer',
+                        'src="/opd-services/app.js?v=service-date-5" defer',
                         page,
                     )
                     self.assertIn('id="downloadDashboardButton"', page)

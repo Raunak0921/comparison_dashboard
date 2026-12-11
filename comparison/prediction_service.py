@@ -77,19 +77,19 @@ def _events(frame):
     types = types.str.strip().str.casefold()
     admission = types.eq("admission")
     discharge = types.eq("discharge")
-    opd = types.eq("opd")
     opd_revenue = types.isin(backend.OPD_REVENUE_TYPES)
     name_column = next(
         (column for column in ("Service Name", "Service Type") if column in frame),
         None,
     )
-    names = frame[name_column].fillna("").astype(str).str.strip() if name_column else blank
-    type_column = "Service Type" if "Service Type" in frame else name_column
-    kinds = (
-        frame[type_column].fillna("").astype(str).str.strip().str.casefold()
-        if type_column else blank
+    names = (
+        frame[name_column].fillna("").astype(str).str.strip()
+        if name_column else blank
     )
-    consultation = opd & kinds.eq("consultation")
+    consultation_indexes = set(backend.opd_consultation_records(frame).index)
+    consultation = pd.Series(
+        frame.index.isin(consultation_indexes), index=frame.index
+    )
     service_indexes = set(backend.opd_service_records(frame).index)
     service = pd.Series(frame.index.isin(service_indexes), index=frame.index)
     amount = number("Service Final Amount")

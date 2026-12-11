@@ -118,9 +118,10 @@ class TestReportCombiner(unittest.TestCase):
         discharge_row = merged.loc[merged["Type"] == "Discharge"].iloc[0]
         self.assertEqual(discharge_row["DOA"], "2026-07-30")
         self.assertEqual(discharge_row["Bed Days"], 3)
-        opd_row = merged.loc[merged["Type"] == "OPD"].iloc[0]
+        opd_row = merged.loc[merged["Type"] == "Service"].iloc[0]
         self.assertEqual(opd_row["DOA"], "2026-08-01")
         self.assertEqual(opd_row["DOD"], "2026-08-01")
+        self.assertEqual(opd_row["Service Date"], "2026-08-01")
         self.assertEqual(opd_row["Bed Days"], 0)
         self.assertEqual(opd_row["Cash Due"], 0)
 
@@ -208,7 +209,7 @@ class TestReportCombiner(unittest.TestCase):
 
         self.assertEqual(report[0]["detected_kind"], "Service")
         self.assertEqual(report[0]["rows_used"], 1)
-        self.assertEqual(merged.loc[0, "Type"], "OPD")
+        self.assertEqual(merged.loc[0, "Type"], "Service")
         self.assertEqual(merged.loc[0, "Service Type"], "Consultation")
         self.assertEqual(merged.loc[0, "DOA"], "2026-12-03")
 
@@ -469,7 +470,7 @@ class TestReportCombiner(unittest.TestCase):
             ("newer-services.csv", newer),
         ])
 
-        self.assertEqual(merged["Type"].tolist(), ["OPD", "OPD", "OPD"])
+        self.assertEqual(merged["Type"].tolist(), ["Service", "Service", "Service"])
         self.assertEqual(merged["DOA"].tolist(), ["2026-08-01"] * 3)
         self.assertEqual(merged["DOD"].tolist(), ["2026-08-01"] * 3)
         self.assertEqual([item["rows_used"] for item in report], [1, 2])

@@ -18,14 +18,113 @@ const OFFLINE_FIELDS = {
   bedDays: 15,
   serviceAmount: 16,
   settlementReceived: 17,
-  settlementReceivedAvailable: 18,
-  patientKey: 19,
+  serviceDate: 18,
+  settlementReceivedAvailable: 19,
+  patientKey: 20,
 };
 const OFFLINE_PERIODS = ["1-10 Days", "11-20 Days", "21-31 Days"];
 const OFFLINE_MONTHS = [
   "January", "February", "March", "April", "May", "June",
   "July", "August", "September", "October", "November", "December",
 ];
+const OFFLINE_HOSPITAL_BED_CAPACITIES = {
+  suryahospital: {
+    total: 182,
+    categories: {
+      emergency: 16, generalward: 67, icu: 26, semiprivate: 25,
+      private: 23, motherside: 2, nicu: 11, prepostward: 2,
+      hdu: 5, picu: 3, daylasisroom: 2,
+    },
+  },
+  nimmshospital: {
+    total: 61,
+    categories: {
+      generalward: 18, private: 8, semiprivate: 8, labourroom: 2,
+      picu: 1, icu: 17, nicu: 7,
+    },
+  },
+  vedanshhospital: {
+    total: 90,
+    categories: {
+      physioroom: 5, emergency: 5, icu: 18, nicu: 5, hdu: 5,
+      private: 14, ldrroom: 3, generalward: 20, semiprivate: 10,
+      multibed: 5,
+    },
+  },
+};
+const OFFLINE_ROOM_CATEGORY_ALIASES = {
+  general: "generalward",
+  generalward: "generalward",
+  private: "private",
+  privateroom: "private",
+  privateward: "private",
+  icu: "icu",
+  icuward: "icu",
+  hdu: "hdu",
+  hduward: "hdu",
+  nicu: "nicu",
+  nicuward: "nicu",
+  ldr: "ldrroom",
+  ldrroom: "ldrroom",
+  picu: "picu",
+  dialysis: "daylasisroom",
+  dialysisroom: "daylasisroom",
+  daylasis: "daylasisroom",
+  daylasisroom: "daylasisroom",
+  semiprivate: "semiprivate",
+  semiprivateward: "semiprivate",
+  semiprivateroom: "semiprivate",
+  emergency: "emergency",
+  emergencyward: "emergency",
+  motherside: "motherside",
+  prepost: "prepostward",
+  prepostward: "prepostward",
+  labourroom: "labourroom",
+  laborroom: "labourroom",
+  physioroom: "physioroom",
+  multibed: "multibed",
+};
+
+function offlineHospitalCapacityKey(hospital) {
+  const key = String(hospital || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (key.startsWith("nimmshospital")) return "nimmshospital";
+  if (key.startsWith("vedanshhospital")) return "vedanshhospital";
+  return key;
+}
+
+function offlineTotalBedCapacity(hospital) {
+  const key = offlineHospitalCapacityKey(hospital);
+  if (key === "allhospitals") {
+    return Object.values(OFFLINE_HOSPITAL_BED_CAPACITIES)
+      .reduce((total, capacity) => total + capacity.total, 0);
+  }
+  return OFFLINE_HOSPITAL_BED_CAPACITIES[key]?.total
+    ?? OFFLINE_HOSPITAL_BED_CAPACITIES.suryahospital.total;
+}
+
+function offlineRoomCategoryBedCapacity(hospital, category) {
+  const hospitalKey = offlineHospitalCapacityKey(hospital);
+  const rawCategoryKey = String(category || "").toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+  const categoryKey = OFFLINE_ROOM_CATEGORY_ALIASES[rawCategoryKey]
+    || rawCategoryKey;
+  if (hospitalKey === "allhospitals") {
+    const capacity = Object.values(OFFLINE_HOSPITAL_BED_CAPACITIES)
+      .reduce(
+        (total, hospitalCapacity) => total + (hospitalCapacity.categories[categoryKey] || 0),
+        0,
+      );
+    return capacity || null;
+  }
+  return OFFLINE_HOSPITAL_BED_CAPACITIES[hospitalKey]
+    ?.categories[categoryKey] ?? null;
+}
+
+function offlineHasHospitalBedCapacity(hospital) {
+  const key = offlineHospitalCapacityKey(hospital);
+  return key === "allhospitals"
+    || Object.prototype.hasOwnProperty.call(OFFLINE_HOSPITAL_BED_CAPACITIES, key);
+}
 const offlineReady = (async () => {
   const binary = Uint8Array.from(atob(window.__OFFLINE_BUNDLE__), (char) => char.charCodeAt(0));
   const stream = new Blob([binary]).stream().pipeThrough(new DecompressionStream("deflate"));
@@ -50,13 +149,15 @@ function offlineField(row, name) {
 }
 
 function offlineIsOpdRevenue(row) {
-  return ["opd", "emergency", "daycare"].includes(
+  return ["opd", "service", "emergency", "daycare"].includes(
     String(offlineField(row, "type") || "").trim().toLowerCase(),
   );
 }
 
 function offlineIsOpd(row) {
-  return String(offlineField(row, "type") || "").trim().toLowerCase() === "opd";
+  return ["opd", "service"].includes(
+    String(offlineField(row, "type") || "").trim().toLowerCase(),
+  );
 }
 
 function offlineHasReceivedAmount(row) {
@@ -69,7 +170,10 @@ function offlineHasReceivedAmount(row) {
 function offlineEventDate(row) {
   const type = offlineField(row, "type");
   if (type === "Discharge") return offlineField(row, "dod");
-  if (type === "Admission" || offlineIsOpdRevenue(row)) return offlineField(row, "doa");
+  if (type === "Admission") return offlineField(row, "doa");
+  if (offlineIsOpdRevenue(row)) {
+    return offlineField(row, "serviceDate") || offlineField(row, "doa");
+  }
   return null;
 }
 
@@ -149,12 +253,7 @@ function offlineMonths(rows) {
 }
 
 function offlineRange(rows) {
-  const dates = rows.map((row) => {
-    const type = offlineField(row, "type");
-    return type === "Discharge" ? offlineField(row, "dod")
-      : type === "Admission" || offlineIsOpdRevenue(row)
-        ? offlineField(row, "doa") : null;
-  }).filter(Boolean).sort();
+  const dates = rows.map(offlineEventDate).filter(Boolean).sort();
   return dates.length ? [dates[0], dates[dates.length - 1]] : [null, null];
 }
 
@@ -379,7 +478,7 @@ function offlineKpis(
   const admissions = rows.filter((row) => offlineField(row, "type") === "Admission").length;
   const discharges = rows.filter(discharge);
   const bedDays = offlineSum(rows, discharge, "bedDays");
-  const beds = hospital === "NIMMS Hospital" ? 50 : hospital === "All Hospitals" ? 206 : 156;
+  const beds = offlineTotalBedCapacity(hospital);
   const ipdRevenue = offlineSum(rows, discharge, "amount");
   const opdRevenue = offlineSum(rows, opd, "amount");
   return {
@@ -431,7 +530,10 @@ function offlineInsights(rows, monthlyTarget, selectedDays = null) {
   const dateRevenue = new Map();
   revenueRows.forEach((row) => {
     const type = offlineField(row, "type");
-    const date = type === "Discharge" ? offlineField(row, "dod") : offlineField(row, "doa");
+    const date = type === "Discharge" ? offlineField(row, "dod")
+      : offlineIsOpdRevenue(row)
+        ? offlineField(row, "serviceDate") || offlineField(row, "doa")
+        : offlineField(row, "doa");
     if (date) dateRevenue.set(date, (dateRevenue.get(date) || 0) + Number(offlineField(row, "amount") || 0));
   });
   const bestDay = [...dateRevenue.entries()].sort((left, right) => right[1] - left[1])[0];
@@ -460,9 +562,9 @@ function offlineInsights(rows, monthlyTarget, selectedDays = null) {
     ["🩺", "Top earning doctor", leaderValue(doctor, doctorRevenue)],
     ["🏷️", "Top paying panel", leaderValue(panel, panelRevenue)],
     ["💳", "Credit due pending", `${offlineInsightMoney(pending)} (${share(pending, ipdBilling).toFixed(0)}% of IPD billing)`],
-    ["🧾", "OPD gross amount", opdGross !== null ? offlineInsightMoney(opdGross) : "—"],
-    ["✅", "OPD final amount (received)", opdGross > 0 ? `${offlineInsightMoney(opdRevenue)} (${share(opdRevenue, opdGross).toFixed(0)}% of gross)` : offlineInsightMoney(opdRevenue)],
-    ["🏷️", "OPD discount / concession", opdDiscount === null ? "—"
+    ["🧾", "OPD, emergency & daycare gross amount", opdGross !== null ? offlineInsightMoney(opdGross) : "—"],
+    ["✅", "OPD, emergency & daycare final amount", opdGross > 0 ? `${offlineInsightMoney(opdRevenue)} (${share(opdRevenue, opdGross).toFixed(0)}% of gross)` : offlineInsightMoney(opdRevenue)],
+    ["🏷️", "OPD, emergency & daycare discount / concession", opdDiscount === null ? "—"
       : opdDiscount > 0 && opdGross
         ? `${offlineInsightMoney(opdDiscount)} (${share(opdDiscount, opdGross).toFixed(0)}% of gross)`
         : offlineInsightMoney(opdDiscount)],
@@ -516,6 +618,10 @@ function offlineCharts(
     if (!["Admission", "Discharge"].includes(type)) return;
     const date = type === "Discharge" ? offlineField(row, "dod") : offlineField(row, "doa");
     if (!date) return;
+    if (yearlyTrends && (
+      (selectedRange?.start && date.slice(0, 4) < selectedRange.start.slice(0, 4))
+      || (selectedRange?.end && date.slice(0, 4) > selectedRange.end.slice(0, 4))
+    )) return;
     const label = granularity === "yearly" ? date.slice(0, 4)
       : granularity === "monthly" ? `${OFFLINE_MONTHS[Number(date.slice(5, 7)) - 1].slice(0, 3)} ${date.slice(0, 4)}`
       : date.slice(8, 10) + " " + OFFLINE_MONTHS[Number(date.slice(5, 7)) - 1].slice(0, 3);
@@ -760,9 +866,7 @@ function offlineRoomCategoryDashboard(query) {
       roomCategory: String(offlineField(row, "roomCategory") || "").trim(),
       department: String(offlineField(row, "department") || "").trim()
         || "Unknown / Not Assigned",
-      patientKey: String(offlineField(row, "patientKey") || `row:${index}`)
-        + "\u001f"
-        + String(offlineField(row, "dod") || `row:${index}`),
+      patientKey: String(offlineField(row, "patientKey") || `row:${index}`),
     }));
 
   if (!discharges.length) {
@@ -791,20 +895,8 @@ function offlineRoomCategoryDashboard(query) {
   const departmentPatientsByRoomCategory = [];
   const departmentDischargesByRoomCategory = [];
   const dischargeCounts = new Map();
-  const totalPatients = new Set(discharges.map((record) => record.patientKey)).size;
-  const roomCategoryBedCounts = {
-    general: 44, generalward: 44,
-    private: 35, privateward: 35,
-    icu: 23, icuward: 23,
-    hdu: 12, hduward: 12,
-    nicu: 11, nicuward: 11,
-    ldr: 10,
-    picu: 8,
-    dialysis: 2, dialysisroom: 2, daylasisroom: 2,
-    semiprivate: 4, semiprivateward: 4, semiprivateroom: 4,
-    emergency: 7, emergencyward: 7,
-  };
-  const hasSuryaCapacity = hospital.trim().toLowerCase() === "surya hospital";
+  const totalPatients = discharges.length;
+  const hasHospitalCapacity = offlineHasHospitalBedCapacity(hospital);
   const selectedDays = start && end
     ? Math.floor((Date.parse(end) - Date.parse(start)) / 86400000) + 1
     : 0;
@@ -815,19 +907,17 @@ function offlineRoomCategoryDashboard(query) {
     const categoryRows = discharges.filter(
       (record) => record.roomCategory === roomCategory,
     );
-    const patients = new Set(categoryRows.map((record) => record.patientKey));
+    const patients = categoryRows.length;
     const patientsByDepartment = new Map();
     const dischargesByDepartment = new Map();
     let categoryBedDays = 0;
     let categoryRevenue = 0;
 
     categoryRows.forEach((record) => {
-      let departmentPatients = patientsByDepartment.get(record.department);
-      if (!departmentPatients) {
-        departmentPatients = new Set();
-        patientsByDepartment.set(record.department, departmentPatients);
-      }
-      departmentPatients.add(record.patientKey);
+      patientsByDepartment.set(
+        record.department,
+        (patientsByDepartment.get(record.department) || 0) + 1,
+      );
       dischargesByDepartment.set(
         record.department,
         (dischargesByDepartment.get(record.department) || 0) + 1,
@@ -836,11 +926,7 @@ function offlineRoomCategoryDashboard(query) {
       categoryRevenue += Number(offlineField(record.row, "amount") || 0);
     });
 
-    const patientRows = rankedCounts(new Map(
-      [...patientsByDepartment.entries()].map(([department, keys]) => [
-        department, keys.size,
-      ]),
-    ));
+    const patientRows = rankedCounts(patientsByDepartment);
     const departmentDischargeRows = rankedCounts(dischargesByDepartment);
     departmentPatientsByRoomCategory.push({ roomCategory, rows: patientRows });
     departmentDischargesByRoomCategory.push({
@@ -850,33 +936,31 @@ function offlineRoomCategoryDashboard(query) {
     dischargeCounts.set(roomCategory, categoryRows.length);
     totalBedDays += categoryBedDays;
     totalRevenue += categoryRevenue;
-    const categoryBedCapacity = hasSuryaCapacity
-      ? roomCategoryBedCounts[
-        roomCategory.toLowerCase().replace(/[^a-z0-9]/g, "")
-      ] ?? null
-      : null;
+    const categoryBedCapacity = offlineRoomCategoryBedCapacity(
+      hospital, roomCategory,
+    );
     categoryKpis.push({
       roomCategory,
       occupancy: categoryBedCapacity && selectedDays > 0
         ? categoryBedDays / (categoryBedCapacity * selectedDays) * 100
         : null,
       bedCapacity: categoryBedCapacity,
-      averageRevenuePerPatient: patients.size ? categoryRevenue / patients.size : 0,
+      averageRevenuePerPatient: patients ? categoryRevenue / patients : 0,
       averageLengthOfStay: categoryRows.length
         ? categoryBedDays / categoryRows.length : 0,
       totalRevenue: categoryRevenue,
       perDayPatientCharge: categoryBedDays ? categoryRevenue / categoryBedDays : 0,
       bedDays: categoryBedDays,
-      patients: patients.size,
+      patients,
       discharges: categoryRows.length,
     });
   });
 
-  const capacityAvailable = hasSuryaCapacity
+  const capacityAvailable = hasHospitalCapacity
     && selectedDays > 0
     && categoryKpis.every((category) => category.bedCapacity !== null);
-  const capacityMessage = !hasSuryaCapacity
-    ? "Room-category bed capacities are configured only for Surya Hospital; select Surya Hospital to view occupancy."
+  const capacityMessage = !hasHospitalCapacity
+    ? "Room-category bed capacities are not configured for this hospital."
     : capacityAvailable
       ? "Occupancy is calculated from reported bed days, room-category bed capacity, and the selected date range."
       : "Bed capacity is not configured for every room category in this selection.";
@@ -895,8 +979,8 @@ function offlineRoomCategoryDashboard(query) {
       revenue: totalRevenue,
       averageLengthOfStay: discharges.length ? totalBedDays / discharges.length : 0,
       revenuePerBedDay: totalBedDays ? totalRevenue / totalBedDays : 0,
-      occupancy: hasSuryaCapacity && selectedDays > 0
-        ? totalBedDays / (156 * selectedDays) * 100
+      occupancy: hasHospitalCapacity && selectedDays > 0
+        ? totalBedDays / (offlineTotalBedCapacity(hospital) * selectedDays) * 100
         : null,
     },
     charts: {
@@ -1976,7 +2060,7 @@ window.fetch = async (input, options = {}) => {
           const headers = ["DOA", "DOD", "Type", "Month", "Dept. Name", "Doctor Name",
             "Panel Name", "Room Category", "Settlement Amount Approved", "Service Type",
             "Service Name", "Service Final Amount", "Cash Due", "Credit Due", "Bed Days",
-            "Service Amount", "Settlement Amount Received"];
+            "Service Amount", "Settlement Amount Received", "Service Date"];
           rows = filtered.map((row) => Object.fromEntries(headers.map((header, index) =>
             [header, row[index + 1] ?? ""])));
         }

@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import hashlib
 import json
@@ -63,6 +63,8 @@ def _canonicalize_column_name(value):
         "admissiondate": "DOA",
         "date of admission": "DOA",
         "doa": "DOA",
+        "service date": "Service Date",
+        "servicedate": "Service Date",
         "discharge date": "DOD",
         "dischargedate": "DOD",
         "date of discharge": "DOD",
@@ -160,6 +162,44 @@ def init_database():
             if "dataset_id" not in {column.casefold() for column in existing_columns}:
                 connection.execute(
                     "ALTER TABLE hospital_data ADD COLUMN dataset_id TEXT"
+                )
+            existing_columns = _existing_columns(connection)
+            existing_by_key = {
+                column.casefold(): column for column in existing_columns
+            }
+            if "service date" not in existing_by_key:
+                connection.execute(
+                    'ALTER TABLE hospital_data ADD COLUMN "Service Date" TEXT'
+                )
+                existing_columns = _existing_columns(connection)
+                existing_by_key = {
+                    column.casefold(): column for column in existing_columns
+                }
+            if (
+                "type" in existing_by_key
+                and "doa" in existing_by_key
+                and "source_file" in existing_by_key
+            ):
+                type_sql = _quote_identifier(existing_by_key["type"])
+                doa_sql = _quote_identifier(existing_by_key["doa"])
+                service_date_sql = _quote_identifier(
+                    existing_by_key["service date"]
+                )
+                source_file_sql = _quote_identifier(
+                    existing_by_key["source_file"]
+                )
+                # Legacy combined service rows stored Service Date in DOA.
+                connection.execute(
+                    f"""
+                    UPDATE hospital_data
+                    SET {service_date_sql} = COALESCE(
+                            NULLIF(trim(CAST({service_date_sql} AS TEXT)), ''),
+                            {doa_sql}
+                        ),
+                        {type_sql} = 'Service'
+                    WHERE {source_file_sql} = 'Combined raw reports'
+                      AND lower(trim({type_sql})) = 'opd'
+                    """
                 )
             legacy_rows = connection.execute(
                 """
@@ -601,35 +641,71 @@ def load_all_hospital_data():
     return frame
 
 
-def load_comparison_date_data():
+def load_comparison_date_data(hospital_name=None):
     """Load only the columns needed to infer comparison years and months."""
     init_database()
+    hospital_name = str(hospital_name or "").strip()
     with _connect() as connection:
         existing = {column.casefold(): column for column in _existing_columns(connection)}
         type_column = existing.get("type")
+        hospital_column = existing.get("hospital_name")
         doa_column = existing.get("doa")
         dod_column = existing.get("dod")
-        if type_column and (doa_column or dod_column):
+        service_date_column = existing.get("service date")
+        if type_column and (doa_column or dod_column or service_date_column):
             type_sql = _quote_identifier(type_column)
             doa_sql = _quote_identifier(doa_column) if doa_column else "NULL"
             dod_sql = _quote_identifier(dod_column) if dod_column else "NULL"
+            service_date_sql = (
+                _quote_identifier(service_date_column)
+                if service_date_column else "NULL"
+            )
+            hospital_filter = ""
+            query_parameters = ()
+            if hospital_name and hospital_column:
+                hospital_filter = (
+                    f" AND lower(trim({_quote_identifier(hospital_column)})) = ?"
+                )
+                query_parameters = (hospital_name.casefold(),)
             rows = connection.execute(
                 f"""
                 SELECT DISTINCT CASE
-                    WHEN lower(trim({type_sql})) IN ('admission', 'opd')
+                    WHEN lower(trim({type_sql})) = 'admission'
                         THEN substr(CAST({doa_sql} AS TEXT), 1, 10)
+                    WHEN lower(trim({type_sql})) IN (
+                        'opd', 'service', 'emergency', 'daycare'
+                    )
+                        THEN substr(CAST(
+                            COALESCE(
+                                NULLIF(trim(CAST({service_date_sql} AS TEXT)), ''),
+                                {doa_sql}
+                            ) AS TEXT
+                        ), 1, 10)
                     WHEN lower(trim({type_sql})) = 'discharge'
                         THEN substr(CAST({dod_sql} AS TEXT), 1, 10)
                 END AS event_date
                 FROM hospital_data
-                WHERE lower(trim({type_sql})) IN ('admission', 'opd', 'discharge')
+                WHERE lower(trim({type_sql})) IN (
+                    'admission', 'opd', 'service', 'emergency', 'daycare',
+                    'discharge'
+                )
+                {hospital_filter}
                 """
-            ).fetchall()
+            , query_parameters).fetchall()
         else:
             rows = []
-        archived = connection.execute(
-            "SELECT event_date FROM scraper_archive_days"
-        ).fetchall()
+        if hospital_name:
+            archived = connection.execute(
+                """
+                SELECT event_date FROM scraper_archive_days
+                WHERE lower(trim(hospital_name)) = ?
+                """,
+                (hospital_name.casefold(),),
+            ).fetchall()
+        else:
+            archived = connection.execute(
+                "SELECT event_date FROM scraper_archive_days"
+            ).fetchall()
     dates = [row["event_date"] for row in rows if row["event_date"]]
     dates.extend(row["event_date"] for row in archived)
     return pd.DataFrame({

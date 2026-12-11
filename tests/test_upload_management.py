@@ -398,9 +398,11 @@ class UploadManagementTests(unittest.TestCase):
         self.assertEqual(result["raw_dataset"]["new_upload_count"], 3)
         self.assertEqual(len(result["report"]), 3)
         rows = database.load_hospital_data(dataset_id=dataset_id)
-        self.assertEqual(set(rows["Type"]), {"Admission", "Discharge", "OPD"})
+        self.assertEqual(set(rows["Type"]), {"Admission", "Discharge", "Service"})
         self.assertEqual(len(rows), 3)
         self.assertEqual(rows.loc[rows["Type"] == "Admission", "DOD"].iloc[0], "2026-08-03")
+        service_row = rows.loc[rows["Type"] == "Service"].iloc[0]
+        self.assertEqual(service_row["Service Date"], "2026-08-01")
         self.assertEqual(len(database.list_report_uploads("Surya Hospital")), 3)
 
     def test_existing_merged_rows_survive_raw_rebuilds_and_duplicates_are_skipped(self):

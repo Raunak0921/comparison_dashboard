@@ -43,6 +43,30 @@ class DatabaseComparisonPipelineTests(unittest.TestCase):
     def load_master(self):
         return backend.clean_data(database.load_all_hospital_data())
 
+    def test_legacy_combined_opd_rows_migrate_to_service_type_and_date(self):
+        result = database.save_hospital_data(
+            pd.DataFrame([{
+                "Type": "OPD",
+                "DOA": "2025-01-15",
+                "Service Final Amount": 100,
+            }]),
+            "Surya Hospital",
+            "Combined raw reports",
+            b"legacy-combined-service",
+        )
+        database._INITIALIZED_DATABASES.discard(
+            Path(database.DATABASE_PATH).resolve()
+        )
+        database.init_database()
+
+        rows = database.load_hospital_data(dataset_id=result["dataset_id"])
+        self.assertEqual(rows.loc[0, "Type"], "Service")
+        self.assertEqual(rows.loc[0, "Service Date"], "2025-01-15")
+        self.assertEqual(
+            backend.comparison_event_dates(backend.clean_data(rows)).iloc[0],
+            pd.Timestamp("2025-01-15"),
+        )
+
     def test_database_initialization_is_safe_for_concurrent_requests(self):
         original_database_path = database.DATABASE_PATH
         with tempfile.TemporaryDirectory() as temp_dir:

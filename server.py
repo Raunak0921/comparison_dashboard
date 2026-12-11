@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import json
 import hashlib
@@ -132,7 +132,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     )
                 )
             elif request.path == "/api/comparison/options":
-                self._json_response(dashboard_service.comparison_options())
+                parameters = self._query_dict(request.query)
+                self._json_response(
+                    dashboard_service.comparison_options(
+                        parameters.get("hospital")
+                    )
+                )
             elif request.path == "/api/opd-services":
                 self._json_response(
                     dashboard_service.get_opd_services(self._query_dict(request.query))

@@ -123,9 +123,12 @@
     const records = [];
     exports.forEach(([hospital, rows]) => {
       rows.forEach((row) => {
-        if (String(row.Type || "").trim().toLowerCase() !== "opd") return;
-        const date = csvDate(row.DOA);
+        const type = String(row.Type || "").trim().toLowerCase();
+        if (!["opd", "service", "emergency", "daycare"].includes(type)) return;
+        const date = csvDate(row["Service Date"]) || csvDate(row.DOA);
         if (!date || date.slice(0, 4) < "2000" || date > latestAllowed) return;
+        const typeLabel = type === "opd"
+          ? "OPD" : `${type[0].toUpperCase()}${type.slice(1)}`;
         const uhid = String(row.UHID || "").trim();
         const patientKey = `${hospital}\u0000${uhid}`;
         if (uhid && !patientTokens.has(patientKey)) {
@@ -139,6 +142,7 @@
           date,
           hospital,
           amount: csvNumber(row["Service Final Amount"]),
+          type: typeLabel,
           serviceType: String(row["Service Type"] || "").trim(),
           serviceName: String(row["Service Name"] || "").trim(),
           doctor: String(row["Doctor Name"] || "").trim(),
@@ -248,7 +252,7 @@
       );
       renderDashboard(state.data);
       setStatus(
-        `Offline dashboard snapshot. ${formatNumber(state.data.recordCount)} OPD services in the selected range.`,
+        `Offline dashboard snapshot. ${formatNumber(state.data.recordCount)} OPD, emergency and daycare services in the selected range.`,
       );
       return;
     }
@@ -395,6 +399,7 @@
         monthlyRevenue: [...monthly.entries()]
           .sort(([left], [right]) => left.localeCompare(right))
           .map(([label, value]) => ({label, value})),
+        reportTypes: grouped("type"),
         serviceTypes: grouped("serviceType"),
         services: grouped("serviceName"),
         byDoctor: grouped("doctor", true),
@@ -435,7 +440,7 @@
       ? `${formatDate(selectedStart)} – ${formatDate(selectedEnd)}`
       : "No OPD date range available";
     renderVisibleCharts();
-    setStatus(`${formatNumber(data.recordCount)} OPD services in the selected range.`);
+    setStatus(`${formatNumber(data.recordCount)} OPD, emergency and daycare services in the selected range.`);
   }
 
   function chartConfiguration(chartId) {
@@ -469,6 +474,12 @@
         valueKey: "value",
         kind: "money",
       },
+      reportTypes: {
+        title: "Revenue by service category",
+        rows: charts.reportTypes || [],
+        valueKey: "value",
+        kind: "money",
+      },
       services: {
         title: "Revenue by service",
         rows: charts.services || [],
@@ -481,6 +492,7 @@
 
   function renderVisibleCharts() {
     [
+      ["reportTypes", "#reportTypesChart"],
       ["serviceTypes", "#serviceTypesChart"],
       ["services", "#servicesChart"],
       ["groupRevenue", "#groupRevenueChart"],

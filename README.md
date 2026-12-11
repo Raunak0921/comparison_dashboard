@@ -71,23 +71,32 @@ keep those displayed zeroes when imported.
 Select multiple reports in the file picker to upload them together. The
 dashboard's date pickers and Year/Month choices use event dates from included
 data for the selected hospital. Picker dates before 2000 or more than 366 days
-in the future are excluded; Discharge rows use DOD, and Admission/OPD rows use
-DOA. These picker bounds do not remove records: Full Range continues to include
-all saved rows, including rows with outlier dates.
+in the future are excluded; Discharge rows use DOD, Admission rows use DOA, and
+OPD, Emergency, and Daycare rows use Service Date when available. Older rows
+without Service Date fall back to DOA. These picker bounds do not remove
+records: Full Range continues to include all saved rows, including rows with
+outlier dates.
 
 The Hospital dashboard's **Room Category Dashboard** uses the `Room Category`
 field from uploaded discharge reports to summarize discharges, patients, bed
-days, revenue, and department/doctor breakdowns. Room-category occupancy stays
-unavailable until bed capacity by category is configured.
+days, revenue, and department/doctor breakdowns. Occupancy uses reported bed
+days against the configured capacities: Surya Hospital has 182 beds, NIMMS
+Hospital has 61, and Vedansh Hospital has 90. The All Hospitals view uses the
+combined 333 beds. Room-category occupancy uses the supplied bed counts for
+each hospital and room category. The per-room **Total Patients** KPI and its
+patient breakdowns count discharge rows so they match the discharge-report
+counts; repeat visits are counted once per discharge record.
 The financial-position-by-panel chart's Collection series uses the
 `Settlement Amount Received` field from discharge reports. For the panel named
 Cash, a blank received amount falls back to Service Final Amount minus Cash Due;
 Pending uses Cash Due for Cash and Credit Due for other panels. Reports without
 the received-amount column show zero collection.
 
-The OPD Services module uses all saved OPD rows from included hospital service
-reports. It provides hospital and in-range date filters, revenue and service
-KPIs and revenue/service-count breakdowns by doctor, department, and panel.
+The OPD Services module uses all saved OPD, Emergency, and Daycare rows from
+included hospital service reports. It filters by Service Date when available
+(falling back to DOA for older rows) and provides revenue and service KPIs,
+category/service breakdowns, and revenue/service-count breakdowns by doctor,
+department, and panel.
 Use a chart's Full view control to see every
 category. Upload or include the NIMMS and Surya service reports in the Hospital
 dashboard's Manage data panel to make their data available here.
@@ -118,8 +127,9 @@ one-pass run.
 
 The report importer identifies Service reports by their Service Date and
 service fields, even when the workbook also contains File Id and DOA columns.
-This keeps service and consultation rows out of Admission counts and makes
-them available to the OPD charts.
+It preserves Service Date and marks imported rows as `Type = Service`. This
+keeps service rows out of Admission counts and makes them available to OPD
+revenue and charts.
 
 After each complete hospital scrape, the scraper also saves the current date
 from that report window. Daily workbooks are written to

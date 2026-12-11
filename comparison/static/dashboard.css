@@ -547,7 +547,7 @@ th:not(:first-child) { text-align: right; }
 .comparison-period-change.is-positive { color: #145d49; }
 .comparison-period-change.is-negative { color: #8c3030; }
 .comparison-period-change.is-neutral, .comparison-period-change.is-baseline { color: #40566a; }
-.comparison-period-baseline { margin-left: auto; padding: 2px 5px; border-radius: 20px; background: #eaf0f3; color: inherit; }
+.comparison-period-baseline { margin-left: auto; padding: 2px 5px; border-radius: 20px; background: #eaf0f3; color: inherit; font-size: 8px; line-height: 1.1; }
 .comparison-value strong { display: block; margin-top: 3px; color: var(--navy); font-size: clamp(12.5px, .82vw, 14.5px); font-weight: 900; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .comparison-kpi-change-row { display: flex; flex-wrap: nowrap; align-self: stretch; align-items: center; justify-content: space-between; gap: 5px; width: 100%; margin-top: auto; padding-top: 5px; }
 .comparison-change, .comparison-difference { display: inline-flex; padding: 3px 6px; border-radius: 20px; background: #f0f3f5; color: var(--muted); font-size: 9.5px; font-weight: 800; font-variant-numeric: tabular-nums; }

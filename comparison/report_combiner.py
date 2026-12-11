@@ -18,6 +18,7 @@ OUTPUT_COLUMNS = [
     "S No.",
     "DOA",
     "DOD",
+    "Service Date",
     "Month",
     "Week",
     "Period",
@@ -60,7 +61,12 @@ _HEADER_WORDS = {
     "settlementamountapproved",
     "settlementamountreceived",
 }
-_REPORT_TYPE_SORT_ORDER = {"Admission": 0, "Discharge": 1, "OPD": 2}
+_REPORT_TYPE_SORT_ORDER = {
+    "Admission": 0,
+    "Discharge": 1,
+    "Service": 2,
+    "OPD": 3,
+}
 
 _FILE_ID_HEADERS = ("fileid", "fileidentifier")
 _UHID_HEADERS = ("uhid", "patientid", "mrn", "medicalrecordnumber")
@@ -338,7 +344,7 @@ def combine_reports(
     output_rows.extend(
         _dashboard_row(
             record,
-            "OPD",
+            "Service",
             doa=record["service_date"],
             dod=record["service_date"],
             bed_days=0,
@@ -960,6 +966,7 @@ def _dashboard_row(
         "S No.": 0,
         "DOA": _date_text(doa),
         "DOD": _date_text(dod),
+        "Service Date": _date_text(record.get("service_date")),
         "Month": reference_date.strftime("%B") if reference_date is not None else "",
         "Week": (
             f"Week {(reference_date.day - 1) // 7 + 1}"
