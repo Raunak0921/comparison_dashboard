@@ -350,17 +350,25 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertEqual(result["kpis"]["patients"], 4)
         self.assertEqual(result["kpis"]["bedDays"], 12)
         self.assertEqual(result["kpis"]["revenue"], 4800)
+        self.assertEqual(result["kpis"]["averageRevenuePerPatient"], 1200)
         self.assertEqual(result["kpis"]["averageLengthOfStay"], 3)
         self.assertEqual(result["kpis"]["revenuePerBedDay"], 400)
         self.assertAlmostEqual(result["kpis"]["occupancy"], 12 / (182 * 31) * 100)
         self.assertTrue(result["capacityAvailable"])
+        self.assertEqual(result["bedCapacity"], 182)
         category_kpis = {
             item["roomCategory"]: item for item in result["categoryKpis"]
         }
         self.assertEqual(set(category_kpis), {"General Ward", "Private Ward"})
         general_ward = category_kpis["General Ward"]
         self.assertEqual(general_ward["bedCapacity"], 67)
+        self.assertAlmostEqual(
+            general_ward["bedAllocationPercentage"], 67 / 182 * 100
+        )
         self.assertAlmostEqual(general_ward["occupancy"], 7 / (67 * 31) * 100)
+        self.assertAlmostEqual(
+            general_ward["occupancyContribution"], 7 / (182 * 31) * 100
+        )
         self.assertEqual(general_ward["bedDays"], 7)
         self.assertEqual(general_ward["patients"], 3)
         self.assertAlmostEqual(general_ward["averageRevenuePerPatient"], 600)
@@ -369,7 +377,17 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertAlmostEqual(general_ward["perDayPatientCharge"], 1800 / 7)
         private_ward = category_kpis["Private Ward"]
         self.assertEqual(private_ward["bedCapacity"], 23)
+        self.assertAlmostEqual(
+            private_ward["bedAllocationPercentage"], 23 / 182 * 100
+        )
         self.assertAlmostEqual(private_ward["occupancy"], 5 / (23 * 31) * 100)
+        self.assertAlmostEqual(
+            private_ward["occupancyContribution"], 5 / (182 * 31) * 100
+        )
+        self.assertAlmostEqual(
+            sum(item["occupancyContribution"] for item in category_kpis.values()),
+            result["kpis"]["occupancy"],
+        )
         self.assertEqual(private_ward["patients"], 1)
         self.assertEqual(private_ward["bedDays"], 5)
         self.assertEqual(private_ward["averageRevenuePerPatient"], 3000)
@@ -503,6 +521,10 @@ class WebDashboardServiceTests(unittest.TestCase):
         }
         self.assertEqual(actual, capacities)
         self.assertEqual(sum(actual.values()), 182)
+        self.assertAlmostEqual(
+            sum(item["bedAllocationPercentage"] for item in result["categoryKpis"]),
+            100,
+        )
         self.assertTrue(result["capacityAvailable"])
         self.assertEqual(result["selectedRange"], {
             "start": "2025-05-01",
@@ -2101,6 +2123,29 @@ class WebDashboardServiceTests(unittest.TestCase):
         )
         self.assertEqual(revenue["values"], [0, 0, 1250, 0, 0])
 
+    def test_single_hospital_all_years_month_comparison_returns_data(self):
+        result = dashboard_service.get_comparison({
+            "hospital": "Surya Hospital",
+            "filters": {
+                "compareBy": "Month",
+                "years": "2022,2023,2024,2025,2026",
+                "months": (
+                    "January,February,March,April,May,June,"
+                    "July,August,September,October,November,December"
+                ),
+            },
+        })
+
+        self.assertTrue(result["hasData"])
+        self.assertEqual(result["labels"], [
+            "2022-23", "2023-24", "2024-25", "2025-26", "2026-27",
+        ])
+        revenue = next(
+            metric for metric in result["metrics"]
+            if metric["label"] == "Revenue"
+        )
+        self.assertEqual(revenue["values"], [0, 0, 1250, 2500, 0])
+
     def test_month_comparison_compares_shared_months_across_all_selected_years(self):
         extra_rows = pd.DataFrame([
             {
@@ -2230,6 +2275,33 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertEqual(result["summary"]["ipdRevenue"], [2000, 1000])
         self.assertEqual(result["summary"]["opdRevenue"], [500, 250])
 
+    def test_all_hospitals_month_comparison_keeps_partial_hospital_data(self):
+        database.save_hospital_data(
+            self.rows_2026,
+            "Vedansh Hospital",
+            "vedansh-2026.xlsx",
+            b"vedansh-2026-month",
+        )
+        filters = {
+            "compareBy": "Month",
+            "year": "2026",
+            "month1": "January",
+            "month2": "January",
+        }
+
+        result = dashboard_service.get_comparison({
+            "hospital": "All Hospitals",
+            "filters": filters,
+        })
+
+        self.assertIn("Vedansh Hospital", result["labels"])
+        revenue = next(
+            metric for metric in result["metrics"]
+            if metric["label"] == "Revenue"
+        )
+        vedansh_index = result["labels"].index("Vedansh Hospital")
+        self.assertEqual(revenue["values"][vedansh_index], 2500)
+
     def test_all_hospitals_charts_include_series_for_every_hospital(self):
         for hospital, amount in (
             ("Alpha Hospital", 500),
@@ -2282,6 +2354,7 @@ class WebDashboardServiceTests(unittest.TestCase):
                 for row in trend["rows"]
             )
         )
+        self.assertEqual(result["trends"]["admissions"]["granularity"], "month")
 
     def test_comparison_includes_populated_trend_series(self):
         result = dashboard_service.get_comparison({
@@ -3072,8 +3145,9 @@ class WebDashboardServiceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Excel workbook"):
             dashboard_service.upload_excel("records.csv", b"record")
 
-    def test_comparison_frame_is_reused_between_dashboard_requests(self):
+    def test_comparison_uses_cached_hospital_projection(self):
         dashboard_service._cached_master_frame.cache_clear()
+        dashboard_service._cached_comparison_frame.cache_clear()
         dashboard_service._cached_comparison_options.cache_clear()
         years = [2024, 2025]
         comparison_query = {
@@ -3086,8 +3160,8 @@ class WebDashboardServiceTests(unittest.TestCase):
             },
         }
         with patch.object(
-            database, "load_all_hospital_data", wraps=database.load_all_hospital_data
-        ) as load_master:
+            database, "load_hospital_data", wraps=database.load_hospital_data
+        ) as load_hospital:
             options = dashboard_service.dashboard_options()
             self.assertEqual(options["comparison"]["years"], [2025, 2026])
             self.assertEqual(
@@ -3099,7 +3173,7 @@ class WebDashboardServiceTests(unittest.TestCase):
             )
             dashboard_service.comparison_options()
             dashboard_service.get_comparison(comparison_query)
-            self.assertEqual(load_master.call_count, 1)
+            self.assertEqual(load_hospital.call_count, 1)
 
     def test_initial_dashboard_options_include_comparison_years(self):
         dashboard_service._cached_comparison_options.cache_clear()

@@ -285,12 +285,30 @@ def combine_reports(
             records, latest_date, reason = _service_records(frame, file_index)
         else:
             records, latest_date, reason = _visit_records(frame, kind, file_index)
+        date_key = {
+            "Admission": "doa",
+            "Discharge": "dod",
+            "Service": "service_date",
+        }[kind]
+        report_dates = [
+            pd.Timestamp(record[date_key]).normalize()
+            for record in records
+            if record.get(date_key) is not None
+        ]
+        report_start = min(report_dates) if report_dates else None
+        report_end = max(report_dates) if report_dates else None
         for record in records:
+            record["file_name"] = filename
             record["latest_date"] = latest_date
+            record["report_start"] = report_start
+            record["report_end"] = report_end
         file_data.append({
             "file_index": file_index,
+            "file_name": filename,
             "kind": kind,
             "latest_date": latest_date,
+            "report_start": report_start,
+            "report_end": report_end,
             "records": records,
         })
         if not records:
@@ -317,7 +335,7 @@ def combine_reports(
 
     admissions = _latest_visit_versions(admission_records)
     discharges = _latest_visit_versions(discharge_records)
-    services = _deduplicate_services(service_records)
+    services = _deduplicate_services(service_records, file_data)
 
     admissions_by_id = {_visit_key(record): record for record in admissions}
     discharges_by_id = {_visit_key(record): record for record in discharges}
@@ -773,17 +791,62 @@ def _service_records(
 
 
 def _latest_visit_versions(records: list[dict[str, object]]):
-    winners = {}
-    for record in sorted(records, key=lambda item: item["file_index"]):
-        winners[_visit_key(record)] = record
-    return list(winners.values())
+    by_key = {}
+    for record in records:
+        by_key.setdefault(_visit_key(record), []).append(record)
+
+    winners = []
+    for candidates in by_key.values():
+        covering_reports = [
+            candidate
+            for candidate in candidates
+            if candidate.get("report_start") is not None
+            and candidate.get("report_end") is not None
+            and all(
+                candidate["report_start"] <= other["report_start"]
+                and candidate["report_end"] >= other["report_end"]
+                for other in candidates
+                if other.get("report_start") is not None
+                and other.get("report_end") is not None
+            )
+        ]
+        winners.append(max(
+            covering_reports or candidates,
+            key=lambda item: item["file_index"],
+        ))
+    return winners
 
 
 def _visit_key(record: dict[str, object]) -> tuple[str, str]:
     return record["file_id"], _identifier_text(record.get("uhid"))
 
 
-def _deduplicate_services(records: list[dict[str, object]]):
+def _deduplicate_services(records, file_data):
+    service_reports_by_name = {}
+    for item in file_data:
+        if (
+            item["kind"] != "Service"
+            or item["report_start"] is None
+            or item["report_end"] is None
+        ):
+            continue
+        filename_key = item["file_name"].casefold()
+        service_reports_by_name.setdefault(filename_key, []).append(item)
+
+    unsuperseded_records = []
+    for record in records:
+        event_date = record["service_date"].normalize()
+        superseded = any(
+            report["file_index"] > record["file_index"]
+            and report["report_start"] <= event_date <= report["report_end"]
+            for report in service_reports_by_name.get(
+                record.get("file_name", "").casefold(), []
+            )
+        )
+        if not superseded:
+            unsuperseded_records.append(record)
+    records = unsuperseded_records
+
     file_latest_dates = {}
     for record in records:
         current = file_latest_dates.get(record["file_index"])

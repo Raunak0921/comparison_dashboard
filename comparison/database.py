@@ -564,8 +564,16 @@ def list_saved_datasets():
 
 def load_hospital_data(
     hospital_name=None, source_file=None, upload_hash=None, dataset_id=None,
-    include_archives=True,
+    include_archives=True, columns=None,
 ):
+    requested_columns = (
+        None if columns is None
+        else tuple(str(column) for column in columns)
+    )
+    requested_column_keys = (
+        None if requested_columns is None
+        else {column.casefold() for column in requested_columns}
+    )
     init_database()
     with _connect() as connection:
         existing_columns = _existing_columns(connection)
@@ -574,6 +582,11 @@ def load_hospital_data(
             column for column in existing_columns
             if column.casefold() not in reserved
         ]
+        if requested_column_keys is not None:
+            data_columns = [
+                column for column in data_columns
+                if column.casefold() in requested_column_keys
+            ]
         conditions = []
         parameters = []
         if hospital_name is not None:
@@ -590,9 +603,11 @@ def load_hospital_data(
             parameters.append(dataset_id)
         where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
         if data_columns:
-            columns = ", ".join(_quote_identifier(column) for column in data_columns)
+            selected_sql = ", ".join(
+                _quote_identifier(column) for column in data_columns
+            )
             frame = pd.read_sql_query(
-                f"SELECT {columns} FROM hospital_data{where} ORDER BY id",
+                f"SELECT {selected_sql} FROM hospital_data{where} ORDER BY id",
                 connection,
                 params=parameters,
             )
@@ -611,11 +626,30 @@ def load_hospital_data(
     )
     if not archives:
         return frame
-    return pd.concat([frame, *archives], ignore_index=True, sort=False)
+    frame = pd.concat([frame, *archives], ignore_index=True, sort=False)
+    if requested_columns is not None:
+        available_columns = {
+            column.casefold(): column for column in frame.columns
+        }
+        selected_columns = [
+            available_columns[column.casefold()]
+            for column in requested_columns
+            if column.casefold() in available_columns
+        ]
+        frame = frame.loc[:, selected_columns]
+    return frame
 
 
-def load_all_hospital_data():
+def load_all_hospital_data(columns=None):
     """Load every saved record while retaining its stored hospital and source."""
+    requested_columns = (
+        None if columns is None
+        else tuple(str(column) for column in columns)
+    )
+    requested_column_keys = (
+        None if requested_columns is None
+        else {column.casefold() for column in requested_columns}
+    )
     init_database()
     with _connect() as connection:
         existing_columns = _existing_columns(connection)
@@ -626,16 +660,34 @@ def load_all_hospital_data():
             column for column in existing_columns
             if column.casefold() not in internal
         ]
+        if requested_column_keys is not None:
+            selected_columns = [
+                column for column in selected_columns
+                if column.casefold() in requested_column_keys
+            ]
         if selected_columns:
-            columns = ", ".join(_quote_identifier(column) for column in selected_columns)
+            selected_sql = ", ".join(
+                _quote_identifier(column) for column in selected_columns
+            )
             frame = pd.read_sql_query(
-                f"SELECT {columns} FROM hospital_data ORDER BY id", connection
+                f"SELECT {selected_sql} FROM hospital_data ORDER BY id",
+                connection,
             )
         else:
             frame = pd.DataFrame()
     archives = _load_scraper_archive_frames()
     if archives:
         frame = pd.concat([frame, *archives], ignore_index=True, sort=False)
+    if requested_columns is not None and not frame.empty:
+        available_columns = {
+            column.casefold(): column for column in frame.columns
+        }
+        selected_columns = [
+            available_columns[str(column).casefold()]
+            for column in requested_columns
+            if str(column).casefold() in available_columns
+        ]
+        frame = frame.loc[:, selected_columns]
     if frame.empty:
         return pd.DataFrame()
     return frame

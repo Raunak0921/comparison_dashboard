@@ -1,4 +1,4 @@
-# Vedansh Medicare Executive Dashboard
+# Vedansh Group of Hospitals Executive Dashboard
 
 A local dashboard for hospital reporting, comparison, prediction, and pharmacy analytics.
 
@@ -62,9 +62,11 @@ selected hospital. The upload-management API can list reports with
 `POST /api/uploads/include` and `POST /api/uploads/delete`. These files and
 the database are local application data and must not be committed.
 Manual historical reports can be combined with rolling scraper reports.
-Matching File Id/UHID pairs keep the last-uploaded version, while distinct
-visits on the same date remain included. Service rows are deduplicated by
-matching their service details and timestamps.
+Matching File Id/UHID pairs prefer the report whose date coverage contains the
+other matching reports, then the last-uploaded version; distinct visits on the
+same date remain included. A newer service report with the same filename
+replaces older rows within its covered date range. Other overlapping service
+rows are deduplicated by their details and timestamps.
 Numeric File Id and UHID cells formatted with leading zeroes in `.xlsx` reports
 keep those displayed zeroes when imported.
 

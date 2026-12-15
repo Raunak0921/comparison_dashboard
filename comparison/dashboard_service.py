@@ -26,6 +26,17 @@ _OFFLINE_ROW_COLUMNS = [
     "Settlement Amount Received", "Service Date",
     "__settlement_amount_received_available",
 ]
+_COMPARISON_FRAME_COLUMNS = (
+    "hospital_name", "Type", "DOA", "DOD", "Service Date", "Month",
+    "Service Type", "Service Name", "Service Final Amount",
+    "Service Gross Amt", "Service Gross Amount", "Service Gross A",
+    "Service Amount", "Gross Amt", "Gross Amount", "Cash Due", "Credit Due",
+    "Settlement Amount Approved", "Settlement Amount Received",
+    "settlement amount received available",
+    "__settlement_amount_received_available", "Bed Days", "UHID",
+    "Dept. Name", "Department", "Doctor Name", "Doctor", "Panel Name",
+    "Panel", "Room Category",
+)
 _REPORT_UPLOAD_LOCK = threading.RLock()
 _KNOWN_HOSPITALS = ("NIMMS Hospital", "Surya Hospital", "Vedansh Hospital")
 _ROOM_CATEGORY_CAPACITY_ALIASES = {
@@ -455,6 +466,25 @@ def _cached_master_frame(version):
     frame = hospital_preferences.apply_hospital_preferences(
         backend.clean_data(database.load_all_hospital_data())
     )
+    frame["__comparison_event_date"] = backend.comparison_event_dates(frame)
+    return frame
+
+
+@lru_cache(maxsize=4)
+def _cached_comparison_frame(hospital_name, version):
+    if hospital_name == "All Hospitals":
+        source = database.load_all_hospital_data(columns=_COMPARISON_FRAME_COLUMNS)
+    else:
+        source = database.load_hospital_data(
+            hospital_name=hospital_name,
+            columns=_COMPARISON_FRAME_COLUMNS,
+        )
+    frame = hospital_preferences.apply_hospital_preferences(
+        backend.clean_data(source),
+        None if hospital_name == "All Hospitals" else hospital_name,
+    )
+    if "hospital_name" not in frame:
+        frame["hospital_name"] = hospital_name
     frame["__comparison_event_date"] = backend.comparison_event_dates(frame)
     return frame
 
@@ -890,7 +920,8 @@ def _dashboard_charts(frame, kpis, month_filter, monthly_target=None,
                       target_by_period=None, period_filter=(),
                       yearly_trends=False, selected_days=None,
                       admission_rows=None, monthly_trends=False,
-                      flow_start_date=None, flow_end_date=None):
+                      flow_start_date=None, flow_end_date=None,
+                      include_insights=True):
     trend_rows = backend.daily_revenue(frame)
     granularity = (
         "yearly" if yearly_trends else
@@ -1045,17 +1076,19 @@ def _dashboard_charts(frame, kpis, month_filter, monthly_target=None,
             "monthlyTarget": monthly_target or backend.DEFAULT_TARGET,
         },
     }
-    return {
+    result = {
         **charts,
-        "insights": backend.insights(
-            frame,
-            monthly_target=monthly_target or backend.DEFAULT_TARGET,
-            selected_days=selected_days,
-        ),
         "granularity": granularity,
         "dischargeCount": len(discharges),
         "admissionCount": len(admission_rows),
     }
+    if include_insights:
+        result["insights"] = backend.insights(
+            frame,
+            monthly_target=monthly_target or backend.DEFAULT_TARGET,
+            selected_days=selected_days,
+        )
+    return result
 
 
 def get_dashboard(query):
@@ -1161,7 +1194,10 @@ def get_room_category_dashboard(query):
         _room_category_hospital_key(hospital_name) in _ROOM_CATEGORY_BED_CAPACITIES
         or _room_category_hospital_key(hospital_name) == "allhospitals"
     )
-
+    total_bed_capacity = (
+        backend.total_beds_for_hospital(hospital_name)
+        if has_hospital_capacity else None
+    )
     report_types = (
         frame["Type"].fillna("").astype(str).str.strip().str.casefold()
         if "Type" in frame
@@ -1224,13 +1260,26 @@ def get_room_category_dashboard(query):
         category_bed_capacity = _room_category_bed_capacity(
             hospital_name, category
         )
+        category_occupancy = (
+            category_bed_days / (category_bed_capacity * selected_days) * 100
+            if category_bed_capacity and selected_days else None
+        )
+        bed_allocation_percentage = (
+            category_bed_capacity / total_bed_capacity * 100
+            if category_bed_capacity is not None and total_bed_capacity
+            else None
+        )
         category_kpis.append({
             "roomCategory": category,
-            "occupancy": (
-                category_bed_days / (category_bed_capacity * selected_days) * 100
-                if category_bed_capacity and selected_days else None
-            ),
+            "occupancy": category_occupancy,
             "bedCapacity": category_bed_capacity,
+            "bedAllocationPercentage": bed_allocation_percentage,
+            "occupancyContribution": (
+                category_occupancy * bed_allocation_percentage / 100
+                if category_occupancy is not None
+                and bed_allocation_percentage is not None
+                else None
+            ),
             "averageRevenuePerPatient": (
                 category_revenue / category_patients if category_patients else 0
             ),
@@ -1310,6 +1359,7 @@ def get_room_category_dashboard(query):
     return _json_value({
         "hasData": True,
         "hospital": hospital_name,
+        "bedCapacity": total_bed_capacity,
         "selectedRange": selected_range,
         "roomCategories": room_categories,
         "categoryKpis": category_kpis,
@@ -1320,6 +1370,9 @@ def get_room_category_dashboard(query):
             "patients": patient_count,
             "bedDays": total_bed_days,
             "revenue": total_revenue,
+            "averageRevenuePerPatient": (
+                total_revenue / patient_count if patient_count else 0
+            ),
             "averageLengthOfStay": (
                 total_bed_days / len(discharges) if len(discharges) else 0
             ),
@@ -1328,9 +1381,9 @@ def get_room_category_dashboard(query):
             ),
             "occupancy": (
                 total_bed_days
-                / (backend.total_beds_for_hospital(hospital_name) * selected_days)
+                / (total_bed_capacity * selected_days)
                 * 100
-                if has_hospital_capacity and selected_days else None
+                if total_bed_capacity and selected_days else None
             ),
         },
         "charts": {
@@ -2517,7 +2570,9 @@ def _comparison_chart_totals(first_charts, second_charts):
     return totals
 
 
-def _hospital_comparison_result(scoped, filters, version):
+def _hospital_comparison_result(
+    scoped, filters, version, frame_for_hospital=None
+):
     mode = filters.get("compareBy", "Year")
     period_filters = dict(filters)
     if mode == "Year":
@@ -2537,7 +2592,16 @@ def _hospital_comparison_result(scoped, filters, version):
     results = []
     for hospital in available_hospitals:
         serialized = json.dumps(period_filters, sort_keys=True, separators=(",", ":"))
-        result = _get_comparison_cached(hospital, serialized, version)
+        if frame_for_hospital is None:
+            result = _get_comparison_cached(hospital, serialized, version)
+        else:
+            result = _get_comparison_for_frame(
+                hospital,
+                serialized,
+                version,
+                frame_for_hospital(hospital),
+                allow_partial_periods=True,
+            )
         if result.get("hasData"):
             results.append((hospital, result))
 
@@ -2688,16 +2752,18 @@ def _hospital_comparison_result(scoped, filters, version):
         merged_rows = {}
         title = ""
         totals = []
+        granularity = ""
         for hospital_index, (_, result) in enumerate(results):
             trend = result.get("trends", {}).get(trend_name, {})
             title = title or trend.get("title", "")
+            granularity = granularity or trend.get("granularity", "day")
             totals.append(trend.get("totals", [0])[0])
             for row in trend.get("rows", []):
                 label = row["label"]
                 merged_rows.setdefault(label, [0] * len(labels))[hospital_index] = row.get("first", 0)
         trend_merges[trend_name] = {
             "title": title,
-            "granularity": "day",
+            "granularity": granularity,
             "rows": [
                 {"label": label, **{
                     hospital: values[index]
@@ -3199,7 +3265,16 @@ def _comparison_period_breakdown(selected_hospital, filters, version):
 
 @lru_cache(maxsize=12)
 def _get_comparison_cached(selected_hospital, serialized_filters, version):
-    frame = _master_frame()
+    frame = _cached_comparison_frame(selected_hospital, version)
+    return _get_comparison_for_frame(
+        selected_hospital, serialized_filters, version, frame
+    )
+
+
+def _get_comparison_for_frame(
+    selected_hospital, serialized_filters, version, frame,
+    allow_partial_periods=False,
+):
     if frame.empty:
         return {"hasData": False}
     available_hospitals = set(
@@ -3227,7 +3302,12 @@ def _get_comparison_cached(selected_hospital, serialized_filters, version):
                 missing_fields = [field for field in missing_fields if field != "months"]
         if missing_fields:
             raise ValueError("Choose a comparison value for All Hospitals.")
-        return _hospital_comparison_result(scoped, filters, version)
+        return _hospital_comparison_result(
+            scoped,
+            filters,
+            version,
+            frame_for_hospital=lambda hospital: _hospital_scope(scoped, hospital),
+        )
     required_fields = {
         "Year": ("year1", "year2"),
         "Last Months": ("endYear", "endMonth", "monthsCount"),
@@ -3315,7 +3395,12 @@ def _get_comparison_cached(selected_hospital, serialized_filters, version):
                 raise ValueError("Week values must be between 1 and 5.")
     first = _comparison_period_frame(scoped, filters, "1")
     second = _comparison_period_frame(scoped, filters, "2")
-    if first.empty or second.empty:
+    if first.empty and second.empty:
+        return {
+            "hasData": False,
+            "message": "No records found for the selected comparison periods.",
+        }
+    if not allow_partial_periods and (first.empty or second.empty):
         empty_periods = [
             label for label, period_frame in zip(
                 ("first", "second"), (first, second)
@@ -3433,6 +3518,7 @@ def _get_comparison_cached(selected_hospital, serialized_filters, version):
         selected_days=comparison_period_days[0],
         flow_start_date=left_range[0],
         flow_end_date=left_range[1],
+        include_insights=False,
     )
     right_charts = _dashboard_charts(
         second,
@@ -3442,6 +3528,7 @@ def _get_comparison_cached(selected_hospital, serialized_filters, version):
         selected_days=comparison_period_days[1],
         flow_start_date=right_range[0],
         flow_end_date=right_range[1],
+        include_insights=False,
     )
 
     left_dept = backend.ipd_revenue_breakdown(first)["department"]
@@ -4218,6 +4305,7 @@ def _invalidate_data_caches():
         _cached_dataset_frame,
         _cached_hospital_frame,
         _cached_master_frame,
+        _cached_comparison_frame,
         _get_dashboard_cached,
         _cached_comparison_options,
         _get_comparison_cached,

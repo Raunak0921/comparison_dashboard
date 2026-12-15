@@ -4,19 +4,18 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#102f49">
-  <title>Vedansh Medicare Pvt Ltd · Executive Dashboard</title>
-  <link rel="stylesheet" href="/assets/dashboard.css?v=20261210-baseline-font-v42">
-  <script src="/assets/dashboard.js?v=20261210-hospital-comparison-range-v53" defer></script>
+  <title>Vedansh Group of Hospitals · Executive Dashboard</title>
+  <link rel="stylesheet" href="/assets/dashboard.css?v=20261214-room-summary-v51">
+  <script src="/assets/dashboard.js?v=20261214-room-summary-v67" defer></script>
   <link rel="stylesheet" href="/assets/prediction.css?v=20261019-interactive-forecast-charts">
   <script src="/assets/prediction.js?v=20261019-opd-services-db-filter" defer></script>
 </head>
 <body>
   <header class="topbar">
     <a class="brand" href="/" aria-label="Return to dashboard modules">
-      <img class="brand-logo" src="/assets/vedansh-logo.png" alt="Vedansh Medicare logo">
+      <img class="brand-logo" src="/assets/vedansh-logo.png" alt="Vedansh Group of Hospitals logo">
       <span class="brand-copy">
-        <span class="brand-kicker">VEDANSH MEDICARE</span>
-        <strong>Vedansh Medicare Pvt Ltd</strong>
+        <strong>Vedansh Group of Hospitals</strong>
       </span>
     </a>
     <nav class="view-tabs" aria-label="Dashboard view">
@@ -149,8 +148,8 @@
       </p>
     </section>
 
-    <section id="overview-view">
-      <div id="kpi-grid" class="kpi-grid" aria-live="polite"></div>
+    <section id="overview-view" class="kpis-only">
+      <div id="hospital-kpi-sections" class="hospital-kpi-sections" aria-live="polite"></div>
 
       <div class="chart-grid chart-grid-lead">
         <article class="panel chart-card chart-card-wide">
@@ -281,6 +280,7 @@
     </section>
 
     <section id="room-category-view" class="is-hidden" aria-live="polite">
+      <div id="room-category-hospital-summary" class="room-category-hospital-summary"></div>
       <div id="room-category-message" class="panel room-category-message" role="status" hidden></div>
       <div id="room-category-kpis" class="room-category-kpi-sections"></div>
     </section>
@@ -438,7 +438,7 @@
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
   </main>
   <footer class="page-footer">
-    <span>Vedansh Medicare Pvt Ltd</span>
+    <span>Vedansh Group of Hospitals</span>
     <span>Source calculations preserved · Local server</span>
   </footer>
 </body>

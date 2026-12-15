@@ -413,6 +413,34 @@ class TestReportCombiner(unittest.TestCase):
         self.assertEqual(merged.iloc[0]["DOA"], "2026-11-30")
         self.assertEqual(merged.iloc[0]["Service Amount"], 300)
 
+    def test_full_year_discharge_report_supersedes_overlapping_partial_report(self):
+        headers = ["File Id", "UHID", "DOD", "Service Final Amt"]
+        full_year = csv_report(
+            headers,
+            [
+                ["F1", "U1", "2023-04-15", "100"],
+                ["F2", "U2", "2023-12-15", "200"],
+                ["F3", "U3", "2024-03-15", "300"],
+            ],
+        )
+        partial_year = csv_report(
+            headers,
+            [
+                ["F1", "U1", "2023-04-15", "10"],
+                ["F2", "U2", "2023-12-15", "20"],
+            ],
+        )
+
+        merged, report = combine_reports([
+            ("full-year.csv", full_year),
+            ("partial-year.csv", partial_year),
+        ])
+
+        discharge = merged.loc[merged["Type"] == "Discharge"]
+        amounts = discharge.set_index("UHID")["Service Final Amount"].to_dict()
+        self.assertEqual(amounts, {"U1": 100, "U2": 200, "U3": 300})
+        self.assertEqual([item["rows_used"] for item in report], [3, 0])
+
     def test_same_file_id_with_different_uhid_is_not_deduplicated(self):
         first = csv_report(
             admission_headers(),
@@ -475,6 +503,35 @@ class TestReportCombiner(unittest.TestCase):
         self.assertEqual(merged["DOD"].tolist(), ["2026-08-01"] * 3)
         self.assertEqual([item["rows_used"] for item in report], [1, 2])
         self.assertEqual(merged["Service Name"].tolist(), ["Consultation"] * 3)
+
+    def test_newer_same_name_service_report_replaces_rows_in_covered_date_range(self):
+        headers = [
+            "File Id", "UHID", "Patient Name", "Service Name", "Service Type",
+            "Service Date", "Service Final Amt",
+        ]
+        older = csv_report(
+            headers,
+            [
+                ["F1", "U1", "Patient One", "Consultation", "Consultation", "2023-04-01 09:00:00", "10"],
+                ["F2", "U2", "Patient Two", "Consultation", "Consultation", "2023-04-05 09:00:00", "20"],
+            ],
+        )
+        newer = csv_report(
+            headers,
+            [
+                ["F1", "U1", "Patient One", "Consultation", "Consultation", "2023-04-01 09:00:00", "15"],
+                ["F3", "U3", "Patient Three", "Consultation", "Consultation", "2023-04-03 09:00:00", "30"],
+            ],
+        )
+
+        merged, report = combine_reports([
+            ("Service Report.csv", older),
+            ("Service Report.csv", newer),
+        ])
+
+        amounts = merged.set_index("UHID")["Service Final Amount"].to_dict()
+        self.assertEqual(amounts, {"U1": 15, "U2": 20, "U3": 30})
+        self.assertEqual([item["rows_used"] for item in report], [1, 2])
 
     def test_service_deduplication_slots_are_scoped_to_service_day(self):
         headers = [

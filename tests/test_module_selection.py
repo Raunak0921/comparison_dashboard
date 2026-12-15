@@ -98,6 +98,7 @@ class ModuleSelectionRouteTests(unittest.TestCase):
             '<h1 class="page-tagline">One dashboard for <span>everyday decisions.</span></h1>',
             page,
         )
+        self.assertIn("VEDANSH GROUP OF HOSPITALS", page)
         self.assertLess(page.index("</header>"), page.index('class="page-tagline"'))
         self.assertLess(page.index('class="page-tagline"'), page.index('class="module-grid"'))
         self.assertNotIn(

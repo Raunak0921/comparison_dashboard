@@ -40,6 +40,7 @@ const state = {
   toastTimer: null,
   chartFrame: 0,
   charts: [],
+  dashboardRequestId: 0,
   comparisonMoverMetric: "ipdRevenue",
   comparisonMoverDimension: "departments",
   comparisonView: "numbers",
@@ -47,7 +48,38 @@ const state = {
   comparisonOptionsRequestId: 0,
   appliedRange: null,
   rangeHospital: null,
+  activeRangeView: "overview",
+  rangeStates: {
+    overview: null,
+    "room-category": null,
+  },
 };
+
+function dashboardHospitalNames(options = state.options) {
+  const hospitalOrder = new Map(
+    DASHBOARD_HOSPITALS.map((hospital, index) => [hospital.toLowerCase(), index]),
+  );
+  return [...new Set((options?.datasets || [])
+    .map((dataset) => String(dataset.hospital_name || "").trim())
+    .filter((hospital) => hospital && hospital !== "Default Hospital"))]
+    .sort((first, second) => {
+      const firstOrder = hospitalOrder.get(first.toLowerCase());
+      const secondOrder = hospitalOrder.get(second.toLowerCase());
+      if (firstOrder !== undefined || secondOrder !== undefined) {
+        return (firstOrder ?? Number.MAX_SAFE_INTEGER)
+          - (secondOrder ?? Number.MAX_SAFE_INTEGER);
+      }
+      return first.localeCompare(second);
+    });
+}
+
+function setOverviewChartsVisible(visible) {
+  const overview = $("#overview-view");
+  overview.classList.toggle("kpis-only", !visible);
+  overview.querySelectorAll(".chart-grid, .dashboard-lower-grid").forEach((chartSection) => {
+    chartSection.style.display = visible ? "" : "none";
+  });
+}
 
 function money(value) {
   const amountInCrores = Number(value || 0) / 10000000;
@@ -257,6 +289,46 @@ function selectedFilters() {
   };
 }
 
+function saveRangeState(view = state.activeRangeView) {
+  state.rangeStates[view] = {
+    appliedRange: state.appliedRange ? { ...state.appliedRange } : null,
+    rangeHospital: state.rangeHospital,
+    controls: {
+      type: $("#range-type").value,
+      year: $("#range-year-select").value,
+      monthYear: $("#range-month-year-select").value,
+      month: $("#range-month-select").value,
+      periodYear: $("#range-period-year-select").value,
+      periodMonth: $("#range-period-month-select").value,
+      period: $("#range-period-select").value,
+      anchor: $("#range-anchor").value,
+      from: $("#range-from").value,
+      to: $("#range-to").value,
+    },
+  };
+}
+
+function restoreRangeState(view) {
+  const saved = state.rangeStates[view];
+  const controls = saved?.controls;
+  state.appliedRange = saved?.appliedRange ? { ...saved.appliedRange } : null;
+  state.rangeHospital = saved?.rangeHospital || null;
+  if (state.dashboard?.dateOptions) {
+    updateRangeDateOptions(state.dashboard.dateOptions, controls);
+  }
+  $("#range-type").value = controls?.type || "Full Range";
+  $("#range-anchor").value = controls?.anchor || state.dashboard?.dateRange?.end || "";
+  $("#range-from").value = controls?.from || state.dashboard?.dateRange?.start || "";
+  $("#range-to").value = controls?.to || state.dashboard?.dateRange?.end || "";
+  updateRangeControlVisibility();
+}
+
+function resetRangeStates() {
+  state.rangeStates = { overview: null, "room-category": null };
+  state.appliedRange = null;
+  state.rangeHospital = null;
+}
+
 function configureRoomCategoryHospitalFilter(isRoomCategory) {
   const hospitalSelect = $("#hospital-select");
   const allHospitalsOption = [...hospitalSelect.options].find(
@@ -267,12 +339,26 @@ function configureRoomCategoryHospitalFilter(isRoomCategory) {
     allHospitalsOption.disabled = isRoomCategory;
   }
   if (isRoomCategory && hospitalSelect.value === "All Hospitals") {
-    hospitalSelect.value = "Surya Hospital";
-    hospitalSelect.dispatchEvent(new Event("change"));
+    const firstHospital = [...hospitalSelect.options].find(
+      (option) => option.value && option.value !== "All Hospitals",
+    );
+    if (firstHospital) {
+      hospitalSelect.value = firstHospital.value;
+      hospitalSelect.dispatchEvent(new Event("change"));
+    }
   }
 }
 
 function setView(name) {
+  const nextRangeView = ["overview", "room-category"].includes(name) ? name : null;
+  if (nextRangeView && nextRangeView !== state.activeRangeView) {
+    saveRangeState();
+    state.activeRangeView = nextRangeView;
+    restoreRangeState(nextRangeView);
+  } else if (!nextRangeView) {
+    saveRangeState();
+  }
+
   document.querySelectorAll(".view-tab").forEach((button) => {
     button.classList.toggle("is-active", button.dataset.view === name);
     button.setAttribute("aria-pressed", String(button.dataset.view === name));
@@ -284,7 +370,9 @@ function setView(name) {
   $("#room-category-view").classList.toggle("is-hidden", name !== "room-category");
   $("#comparison-view").classList.toggle("is-hidden", name !== "comparison");
   updateHeaderDateRange();
-  if (name === "overview") scheduleCharts();
+  if (name === "overview" && $("#hospital-select").value !== "All Hospitals") {
+    scheduleCharts();
+  }
   if (name === "room-category") loadRoomCategoryDashboard();
   if (name === "comparison" && state.comparisonData && !state.comparisonData.isZeroState) {
     scheduleComparisonChart();
@@ -382,8 +470,7 @@ async function initialize() {
     state.options = options;
     startDevelopmentReload();
     $("#upload-management").open = false;
-    const hospitalOptions = DASHBOARD_HOSPITALS;
-    addOptions($("#hospital-select"), ["All Hospitals", ...hospitalOptions], {
+    addOptions($("#hospital-select"), ["All Hospitals", ...dashboardHospitalNames(options)], {
       selected: "All Hospitals",
     });
     addOptions($("#upload-hospital-select"), DASHBOARD_HOSPITALS, {
@@ -392,7 +479,7 @@ async function initialize() {
     addOptions($("#scraper-hospital-select"), ["NIMMS Hospital", "Surya Hospital"], {
       selected: "NIMMS Hospital",
     });
-    addOptions($("#comparison-hospital"), ["All Hospitals", ...hospitalOptions], {
+    addOptions($("#comparison-hospital"), ["All Hospitals", ...DASHBOARD_HOSPITALS], {
       selected: "All Hospitals",
     });
     $("#date-range").textContent = options.dateRange
@@ -412,8 +499,8 @@ async function initialize() {
 
 function bindEvents() {
   $("#hospital-select").addEventListener("change", async () => {
-    state.appliedRange = null;
-    state.rangeHospital = null;
+    setOverviewChartsVisible($("#hospital-select").value !== "All Hospitals");
+    resetRangeStates();
     $("#range-type").value = "Full Range";
     updateRangeControlVisibility();
     if ($("#hospital-select").value !== "All Hospitals") {
@@ -775,7 +862,13 @@ async function applyDateRange() {
   try {
     const range = type === "Full Range" ? null : calculateDateRange(type, bounds);
     state.appliedRange = range;
-    await loadDashboard();
+    saveRangeState();
+    updateHeaderDateRange();
+    if (state.activeRangeView === "room-category") {
+      await loadRoomCategoryDashboard();
+    } else {
+      await loadDashboard();
+    }
   } catch (error) {
     toast(error.message, true);
   }
@@ -789,7 +882,13 @@ async function clearDashboardFilters() {
   $("#range-to").value = bounds?.end || "";
   $("#range-anchor").value = bounds?.end || "";
   updateRangeControlVisibility();
-  await loadDashboard();
+  saveRangeState();
+  updateHeaderDateRange();
+  if (state.activeRangeView === "room-category") {
+    await loadRoomCategoryDashboard();
+  } else {
+    await loadDashboard();
+  }
 }
 
 function renderUploadList(uploads) {
@@ -1022,6 +1121,9 @@ async function uploadReports() {
 
 async function loadDashboard() {
   const filters = selectedFilters();
+  const rangeView = state.activeRangeView;
+  const requestId = state.dashboardRequestId + 1;
+  state.dashboardRequestId = requestId;
   if (!filters.hospital) {
     renderNoData();
     return;
@@ -1036,9 +1138,13 @@ async function loadDashboard() {
     filters.month.forEach((month) => query.append("month", month));
     filters.period.forEach((period) => query.append("period", period));
     const data = await request(`/api/dashboard?${query.toString()}`);
-    const restoreRange = initializeRangeControls(data);
+    if (requestId !== state.dashboardRequestId) return;
+    const restoreRange = rangeView === state.activeRangeView
+      ? initializeRangeControls(data)
+      : false;
     state.dashboard = data;
-    renderDashboard(data);
+    await renderDashboard(data, requestId, filters);
+    if (requestId !== state.dashboardRequestId) return;
     if (restoreRange) await loadDashboard();
     else if (document.querySelector(".view-tab.is-active")?.dataset.view === "room-category") {
       await loadRoomCategoryDashboard();
@@ -1048,6 +1154,33 @@ async function loadDashboard() {
   } finally {
     updateRangeControlVisibility();
   }
+}
+
+async function loadHospitalDashboard(hospital, filters) {
+  const query = new URLSearchParams({ hospital });
+  const selectedStart = filters.range?.start;
+  const selectedEnd = filters.range?.end;
+  if (!selectedStart || !selectedEnd) {
+    return request(`/api/dashboard?${query.toString()}`);
+  }
+
+  const fullData = await request(`/api/dashboard?${query.toString()}`);
+  if (!fullData.hasData) return fullData;
+  const hospitalStart = fullData.dateRange?.start;
+  const hospitalEnd = fullData.dateRange?.end;
+  if (!hospitalStart || !hospitalEnd || selectedEnd < hospitalStart || selectedStart > hospitalEnd) {
+    return {
+      ...fullData,
+      recordCount: 0,
+      kpis: Object.fromEntries(
+        Object.keys(fullData.kpis || {}).map((key) => [key, 0]),
+      ),
+    };
+  }
+
+  query.set("startDate", selectedStart > hospitalStart ? selectedStart : hospitalStart);
+  query.set("endDate", selectedEnd < hospitalEnd ? selectedEnd : hospitalEnd);
+  return request(`/api/dashboard?${query.toString()}`);
 }
 
 async function loadRoomCategoryDashboard() {
@@ -1061,10 +1194,23 @@ async function loadRoomCategoryDashboard() {
   message.hidden = true;
   try {
     const data = await request(`/api/room-category-dashboard?${query.toString()}`);
+    if (data.kpis && data.bedCapacity == null) {
+      const occupancy = Number(data.kpis.occupancy);
+      const bedDays = Number(data.kpis.bedDays);
+      const start = Date.parse(`${data.selectedRange?.start}T00:00:00Z`);
+      const end = Date.parse(`${data.selectedRange?.end}T00:00:00Z`);
+      const selectedDays = Number.isFinite(start) && Number.isFinite(end)
+        ? Math.floor((end - start) / 86400000) + 1
+        : 0;
+      data.bedCapacity = occupancy > 0 && bedDays >= 0 && selectedDays > 0
+        ? Math.round(bedDays / (occupancy / 100 * selectedDays))
+        : null;
+    }
     renderRoomCategoryDashboard(data);
   } catch (error) {
     message.textContent = error.message;
     message.hidden = false;
+    $("#room-category-hospital-summary").replaceChildren();
     $("#room-category-kpis").replaceChildren();
     toast(error.message, true);
   }
@@ -1072,8 +1218,66 @@ async function loadRoomCategoryDashboard() {
 
 function renderRoomCategoryDashboard(data) {
   const message = $("#room-category-message");
+  const summary = $("#room-category-hospital-summary");
   const grid = $("#room-category-kpis");
+  summary.replaceChildren();
   grid.replaceChildren();
+  if (data.kpis) {
+    const cards = document.createElement("div");
+    cards.className = "kpi-grid room-category-hospital-kpi-grid";
+    const occupancy = data.kpis.occupancy;
+    const occupancyText = typeof occupancy === "number" && Number.isFinite(occupancy)
+      ? occupancy > 0 && occupancy < 0.01
+        ? "<0.01%"
+        : `${occupancy.toFixed(occupancy < 1 ? 2 : 1)}%`
+      : "Unavailable";
+    const averageLengthOfStay = Number(data.kpis.averageLengthOfStay || 0);
+    const patients = Number(data.kpis.patients || 0);
+    const revenue = Number(data.kpis.revenue || 0);
+    const summaryItems = [
+      ["Total patients", number(patients)],
+      ["Total revenue", money(revenue)],
+      ["Average revenue per patient", money(patients > 0 ? revenue / patients : 0)],
+      ["Per-day patient charge", money(data.kpis.revenuePerBedDay)],
+      [
+        "Average length of stay",
+        `${averageLengthOfStay.toLocaleString("en-IN", {
+          minimumFractionDigits: 1, maximumFractionDigits: 1,
+        })} days`,
+      ],
+      [
+        "Occupancy",
+        occupancyText,
+        data.bedCapacity == null
+          ? "Total beds: not configured"
+          : `Total beds: ${number(data.bedCapacity)}`,
+      ],
+    ];
+    const summaryColors = [
+      COLORS.blue, COLORS.green, "#7656a5", COLORS.orange, COLORS.teal, COLORS.red,
+    ];
+    summaryItems.forEach(([label, value, supportingText], index) => {
+      const card = document.createElement("article");
+      card.className = "kpi-card room-category-summary-kpi";
+      card.style.setProperty("--accent", summaryColors[index % summaryColors.length]);
+      const title = document.createElement("span");
+      title.className = "kpi-label";
+      title.textContent = label;
+      const valueElement = document.createElement("div");
+      valueElement.className = "kpi-value";
+      valueElement.textContent = value;
+      card.append(title, valueElement);
+      if (supportingText) {
+        const supportingElement = document.createElement("div");
+        supportingElement.className = "kpi-sub";
+        supportingElement.textContent = supportingText;
+        card.append(supportingElement);
+      }
+      cards.append(card);
+    });
+    summary.append(cards);
+  }
+
   if (!data.hasData) {
     message.textContent = data.message || "No room-category data is available for this selection.";
     message.hidden = false;
@@ -1113,10 +1317,29 @@ function renderRoomCategoryDashboard(data) {
     const cards = document.createElement("div");
     cards.className = "kpi-grid room-category-kpi-grid";
     const averageLengthOfStay = Number(category.averageLengthOfStay || 0);
-    const occupancy = Number(category.occupancy);
-    const occupancyText = occupancy > 0 && occupancy < 0.01
-      ? "<0.01%"
-      : `${occupancy.toFixed(occupancy < 1 ? 2 : 1)}%`;
+    const allocationPercentage = typeof category.bedAllocationPercentage === "number"
+      ? category.bedAllocationPercentage
+      : category.bedCapacity != null && Number(data.bedCapacity) > 0
+        ? Number(category.bedCapacity) / Number(data.bedCapacity) * 100
+        : null;
+    const occupancyContribution = typeof category.occupancyContribution === "number"
+      ? category.occupancyContribution
+      : typeof category.occupancy === "number"
+        && Number.isFinite(category.occupancy)
+        && typeof allocationPercentage === "number"
+        ? category.occupancy * allocationPercentage / 100
+        : null;
+    const occupancyText = typeof occupancyContribution === "number"
+      && Number.isFinite(occupancyContribution)
+      ? occupancyContribution > 0 && occupancyContribution < 0.01
+        ? "<0.01%"
+        : `${occupancyContribution.toFixed(occupancyContribution < 1 ? 2 : 1)}%`
+      : "Unavailable";
+    const bedAllocationText = category.bedCapacity == null
+      ? "Total beds: not configured"
+      : typeof allocationPercentage === "number" && Number.isFinite(allocationPercentage)
+        ? `${number(category.bedCapacity)} of ${number(data.bedCapacity)} beds · ${allocationPercentage.toFixed(1)}% allocated`
+        : `Total beds: ${number(category.bedCapacity)}`;
     const items = [
       ["Total patients", number(category.patients)],
       ["Total revenue", money(category.totalRevenue)],
@@ -1127,12 +1350,12 @@ function renderRoomCategoryDashboard(data) {
       })} days`],
       [
         "Occupancy",
-        typeof category.occupancy === "number" && Number.isFinite(category.occupancy)
-          ? occupancyText : "Unavailable",
-        category.occupancy == null ? data.capacityMessage : null,
+        occupancyText,
+        occupancyContribution == null ? data.capacityMessage : null,
+        bedAllocationText,
       ],
     ];
-    items.forEach(([label, value, description]) => {
+    items.forEach(([label, value, description, supportingText]) => {
       const card = document.createElement("article");
       card.className = "kpi-card";
       card.style.setProperty("--accent", categoryColor);
@@ -1144,6 +1367,12 @@ function renderRoomCategoryDashboard(data) {
       valueElement.className = "kpi-value";
       valueElement.textContent = value;
       card.append(title, valueElement);
+      if (supportingText) {
+        const supportingElement = document.createElement("div");
+        supportingElement.className = "kpi-sub";
+        supportingElement.textContent = supportingText;
+        card.append(supportingElement);
+      }
       cards.append(card);
     });
 
@@ -1155,27 +1384,14 @@ function renderRoomCategoryDashboard(data) {
 }
 
 function renderNoData() {
-  $("#kpi-grid").replaceChildren();
-  renderKpis({
-    admissions: 0,
-    discharges: 0,
-    opd_consultation: 0,
-    revenue: 0,
-    ipd_revenue: 0,
-    opd_revenue: 0,
-    cash_due: 0,
-    credit_due: 0,
-    alos: 0,
-    arpp: 0,
-    per_day_patient_charge: 0,
-    occupancy: 0,
-  });
+  setOverviewChartsVisible(false);
+  $("#hospital-kpi-sections").replaceChildren();
   $("#date-range").textContent = "No saved hospital data";
   $("#no-data-in-range").hidden = !state.appliedRange;
   setRangeInputBounds(null);
 }
 
-function renderDashboard(data) {
+async function renderDashboard(data, requestId, filters = selectedFilters()) {
   if (!data.hasData) {
     renderNoData();
     return;
@@ -1183,20 +1399,46 @@ function renderDashboard(data) {
   updateRangeControlVisibility();
   $("#no-data-in-range").hidden = data.recordCount !== 0 || !state.appliedRange;
   updateHeaderDateRange();
-  const yearly = data.charts.granularity === "yearly";
-  [
-    ["#revenue-chart", yearly ? "IPD revenue by year" : "IPD revenue trend"],
-    ["#flow-chart", yearly ? "Patient flow by year" : "Patient flow"],
-    ["#opd-trend-chart", yearly ? "OPD consultation trend by year" : "OPD consultation trend"],
-  ].forEach(([selector, title]) => {
-    $(selector).closest(".chart-card").querySelector(".chart-heading h3").textContent = title;
+  const selectedHospital = $("#hospital-select").value;
+  const isAllHospitals = selectedHospital === "All Hospitals";
+  setOverviewChartsVisible(!isAllHospitals);
+  const hospitalData = isAllHospitals
+    ? await Promise.all(dashboardHospitalNames().map(
+      (hospital) => loadHospitalDashboard(hospital, filters),
+    ))
+    : [data];
+  if (requestId !== state.dashboardRequestId) return;
+
+  const sections = $("#hospital-kpi-sections");
+  sections.replaceChildren();
+  hospitalData.filter((hospital) => hospital.hasData).forEach((hospital) => {
+    const section = document.createElement("section");
+    section.className = "hospital-kpi-section";
+    const heading = document.createElement("h2");
+    heading.className = "hospital-kpi-heading";
+    heading.textContent = hospital.dataset?.hospital_name || selectedHospital;
+    const grid = document.createElement("div");
+    grid.className = "kpi-grid";
+    renderKpis(hospital.kpis, grid);
+    section.append(heading, grid);
+    sections.append(section);
   });
-  renderKpis(data.kpis);
-  renderInsights(data.charts.insights, data.charts, data.kpis);
-  drawDashboardCharts(data.charts);
+
+  if (!isAllHospitals) {
+    const yearly = data.charts.granularity === "yearly";
+    [
+      ["#revenue-chart", yearly ? "IPD revenue by year" : "IPD revenue trend"],
+      ["#flow-chart", yearly ? "Patient flow by year" : "Patient flow"],
+      ["#opd-trend-chart", yearly ? "OPD consultation trend by year" : "OPD consultation trend"],
+    ].forEach(([selector, title]) => {
+      $(selector).closest(".chart-card").querySelector(".chart-heading h3").textContent = title;
+    });
+    renderInsights(data.charts.insights, data.charts, data.kpis);
+    drawDashboardCharts(data.charts);
+  }
 }
 
-function renderKpis(kpis = {}) {
+function renderKpis(kpis = {}, grid = $("#hospital-kpi-sections")) {
   const showNumber = (value, options) =>
     typeof value === "number" && Number.isFinite(value)
       ? value.toLocaleString("en-IN", options)
@@ -1227,7 +1469,6 @@ function renderKpis(kpis = {}) {
     ["Per day per patient charge", showFullMoney(kpis.per_day_patient_charge), COLORS.teal, kpis.per_day_patient_charge, "fullCrores"],
     ["Occupancy", `${showNumber(kpis.occupancy, { minimumFractionDigits: 1, maximumFractionDigits: 1 })}${typeof kpis.occupancy === "number" && Number.isFinite(kpis.occupancy) ? "%" : ""}`, COLORS.teal, kpis.occupancy, "percent"],
   ];
-  const grid = $("#kpi-grid");
   grid.replaceChildren();
   descriptors.forEach(([label, value, accent, actual, kind]) => {
     const card = document.createElement("article");
@@ -2745,7 +2986,14 @@ function drawEmpty(ctx, width, height) {
 }
 
 function scheduleCharts() {
-  if (!state.dashboard || state.chartFrame) return;
+  const selectedHospital = $("#hospital-select").value;
+  if (
+    !state.dashboard
+    || !state.dashboard.charts
+    || selectedHospital === "All Hospitals"
+    || state.dashboard.dataset?.hospital_name !== selectedHospital
+    || state.chartFrame
+  ) return;
   state.chartFrame = window.requestAnimationFrame(() => {
     state.chartFrame = 0;
     drawDashboardCharts(state.dashboard.charts);
@@ -2880,15 +3128,13 @@ async function exportCsv() {
 }
 
 async function refreshOptions(selectedHospital = null) {
-  state.appliedRange = null;
-  state.rangeHospital = null;
+  resetRangeStates();
   $("#range-type").value = "Full Range";
   updateRangeControlVisibility();
   const options = await request("/api/options");
   state.options = options;
   const previousHospital = $("#hospital-select").value;
-  const hospitalOptions = DASHBOARD_HOSPITALS;
-  const hospitalChoices = ["All Hospitals", ...hospitalOptions];
+  const hospitalChoices = ["All Hospitals", ...dashboardHospitalNames(options)];
   const hospital = selectedHospital && hospitalChoices.includes(selectedHospital)
     ? selectedHospital
     : hospitalChoices.includes(previousHospital)
@@ -2899,8 +3145,7 @@ async function refreshOptions(selectedHospital = null) {
     document.querySelector(".view-tab.is-active")?.dataset.view === "room-category",
   );
   if (hospital !== previousHospital) {
-    state.appliedRange = null;
-    state.rangeHospital = null;
+    resetRangeStates();
   }
   const currentUploadHospital = $("#upload-hospital-select").value;
   const uploadHospital = hospital !== "All Hospitals"
@@ -2911,7 +3156,7 @@ async function refreshOptions(selectedHospital = null) {
   addOptions($("#upload-hospital-select"), DASHBOARD_HOSPITALS, {
     selected: uploadHospital,
   });
-  addOptions($("#comparison-hospital"), ["All Hospitals", ...hospitalOptions], {
+  addOptions($("#comparison-hospital"), ["All Hospitals", ...DASHBOARD_HOSPITALS], {
     selected: $("#comparison-hospital").value || "All Hospitals",
   });
   syncComparisonModeChoices();

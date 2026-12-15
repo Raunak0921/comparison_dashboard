@@ -42,12 +42,13 @@
     return dateInput(new Date(Date.UTC(year, month, day)));
   };
   const money = value => {
-    const amountInCrores = (Number(value) || 0) / 10000000;
+    const amount = Number(value) || 0;
     return new Intl.NumberFormat("en-IN", {
       style: "currency",
       currency: "INR",
-      maximumFractionDigits: 7,
-    }).format(amountInCrores) + " Cr";
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 2,
+    }).format(amount);
   };
   const hasPendingAmounts = value => Number(value?.sales_rows) > 0 &&
     Number(value?.cash_due_rows) >= Number(value.sales_rows) &&
@@ -1524,12 +1525,13 @@
   const labels = {sales: "Sales revenue", collection: "Collection revenue", purchase: "Purchase value"};
   const $ = id => document.getElementById(id);
   const money = value => {
-    const amountInCrores = (Number(value) || 0) / 10000000;
+    const amount = Number(value) || 0;
     return new Intl.NumberFormat("en-IN", {
       style: "currency",
       currency: "INR",
-      maximumFractionDigits: 7,
-    }).format(amountInCrores) + " Cr";
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 2,
+    }).format(amount);
   };
   const hasPendingAmounts = value => Number(value && value.sales_rows) > 0 &&
     Number(value.cash_due_rows) >= Number(value.sales_rows) &&

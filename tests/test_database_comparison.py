@@ -133,6 +133,20 @@ class DatabaseComparisonPipelineTests(unittest.TestCase):
         self.assertEqual(len(refreshed), len(master) + 1)
         self.assertEqual(backend.infer_years(refreshed), [2024, 2025, 2026])
 
+    def test_projected_loaders_return_only_requested_columns(self):
+        requested = ("Type", "DOA", "Service Final Amount")
+        hospital_rows = database.load_hospital_data(
+            hospital_name="Surya Hospital", columns=requested
+        )
+        all_rows = database.load_all_hospital_data(
+            columns=("hospital_name", *requested)
+        )
+
+        self.assertEqual(tuple(hospital_rows.columns), requested)
+        self.assertEqual(tuple(all_rows.columns), ("hospital_name", *requested))
+        self.assertEqual(len(hospital_rows), len(self.records))
+        self.assertEqual(len(all_rows), len(self.records) + 1)
+
     def test_year_and_month_comparisons_are_independent_and_use_dates(self):
         master = self.load_master()
         december_2024 = backend.filter_dashboard_comparison(
