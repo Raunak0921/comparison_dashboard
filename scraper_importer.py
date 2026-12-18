@@ -20,15 +20,21 @@ except ImportError:  # compatibility for older single-folder layouts
     import dashboard_service
     import report_combiner
 
-HOSPITAL_NAME = "NIMMS Hospital"
-SUPPORTED_HOSPITALS = ("NIMMS Hospital", "Surya Hospital")
+HOSPITAL_NAME = "NIMMS Multi Super Speciality Hospital"
+_LEGACY_NIMMS_HOSPITAL_NAME = "NIMMS Hospital"
+_PREVIOUS_NIMMS_HOSPITAL_NAME = "NIMMS Multi super speciality hospital"
+SUPPORTED_HOSPITALS = ("NIMMS Multi Super Speciality Hospital", "Surya Hospital")
 PROJECT_ROOT = Path(__file__).resolve().parent
 DEFAULT_SCRAPER_FOLDER = Path.home() / "Desktop" / "nvos_to_db"
 DEFAULT_SURYA_SCRAPER_FOLDER = Path.home() / "Desktop" / "ns to sdb"
 DEFAULT_DAILY_ARCHIVE_FOLDER = (
     Path.home() / "Desktop" / "Hospital Daily Archives"
 )
-DAILY_ARCHIVE_HOSPITALS = ("NIMMS Hospital", "Surya Hospital")
+DAILY_ARCHIVE_SHEETS = {
+    HOSPITAL_NAME: "NIMMS Multi Super Speciality",
+    "Surya Hospital": "Surya Hospital",
+}
+DAILY_ARCHIVE_HOSPITALS = tuple(DAILY_ARCHIVE_SHEETS.values())
 _DAILY_ARCHIVE_LOCK = threading.Lock()
 
 
@@ -79,6 +85,12 @@ def save_daily_scraper_archive(
     with _DAILY_ARCHIVE_LOCK:
         if archive_path.exists():
             workbook = load_workbook(archive_path)
+            for previous_name in (
+                _LEGACY_NIMMS_HOSPITAL_NAME,
+                _PREVIOUS_NIMMS_HOSPITAL_NAME,
+            ):
+                if workbook.sheetnames == [previous_name, "Surya Hospital"]:
+                    workbook[previous_name].title = DAILY_ARCHIVE_SHEETS[HOSPITAL_NAME]
             if workbook.sheetnames != list(DAILY_ARCHIVE_HOSPITALS):
                 workbook.close()
                 raise ValueError(
@@ -91,7 +103,7 @@ def save_daily_scraper_archive(
             for name in DAILY_ARCHIVE_HOSPITALS:
                 workbook.create_sheet(name)
 
-        worksheet = workbook[hospital_name]
+        worksheet = workbook[DAILY_ARCHIVE_SHEETS[hospital_name]]
         if worksheet.max_row:
             worksheet.delete_rows(1, worksheet.max_row)
         worksheet.append(columns)
@@ -144,18 +156,20 @@ def _excel_cell_value(value):
 
 def _normalize_hospital_name(hospital_name):
     normalized = str(hospital_name or HOSPITAL_NAME).strip().casefold()
+    if normalized == _LEGACY_NIMMS_HOSPITAL_NAME.casefold():
+        return HOSPITAL_NAME
     for supported_hospital in SUPPORTED_HOSPITALS:
         if normalized == supported_hospital.casefold():
             return supported_hospital
     raise ValueError(
-        "Scraper imports are available for NIMMS Hospital and Surya Hospital."
+        "Scraper imports are available for NIMMS Multi Super Speciality Hospital and Surya Hospital."
     )
 
 
 def _default_scraper_folder_candidates(hospital_name):
     env_name = (
         "DASHBOARD_SCRAPER_FOLDER"
-        if hospital_name == "NIMMS Hospital"
+        if hospital_name == "NIMMS Multi Super Speciality Hospital"
         else "SURYA_SCRAPER_FOLDER"
     )
     env_value = os.environ.get(env_name)

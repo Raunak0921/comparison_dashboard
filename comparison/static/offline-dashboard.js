@@ -29,11 +29,10 @@ const OFFLINE_MONTHS = [
 ];
 const OFFLINE_HOSPITAL_BED_CAPACITIES = {
   suryahospital: {
-    total: 182,
+    total: 100,
     categories: {
-      emergency: 16, generalward: 67, icu: 26, semiprivate: 25,
-      private: 23, motherside: 2, nicu: 11, prepostward: 2,
-      hdu: 5, picu: 3, daylasisroom: 2,
+      generalward: 49, private: 10, semiprivate: 6, icu: 18,
+      picu: 4, nicu: 7, prepostward: 5, daylasisroom: 1,
     },
   },
   nimmshospital: {
@@ -43,6 +42,7 @@ const OFFLINE_HOSPITAL_BED_CAPACITIES = {
       picu: 1, icu: 17, nicu: 7,
     },
   },
+  nimmsdadri: { total: 50, categories: {} },
   vedanshhospital: {
     total: 90,
     categories: {
@@ -87,7 +87,9 @@ const OFFLINE_ROOM_CATEGORY_ALIASES = {
 
 function offlineHospitalCapacityKey(hospital) {
   const key = String(hospital || "").toLowerCase().replace(/[^a-z0-9]/g, "");
-  if (key.startsWith("nimmshospital")) return "nimmshospital";
+  if (key.startsWith("nimmsdadri")) return "nimmsdadri";
+  if (key.startsWith("nimmshospital")
+    || key.startsWith("nimmsmultisuperspecialityhospital")) return "nimmshospital";
   if (key.startsWith("vedanshhospital")) return "vedanshhospital";
   return key;
 }
@@ -357,22 +359,17 @@ function offlineSum(rows, predicate, field) {
   return rows.reduce((total, row) => total + (predicate(row) ? Number(offlineField(row, field) || 0) : 0), 0);
 }
 
-function offlineConsultationMatcher(schemaRows) {
-  const datasetIndexes = new Set(schemaRows.map((schemaRow) => schemaRow[0]));
+function offlineConsultationMatcher() {
   const datasets = window.__OFFLINE_DATA__.datasets;
-  const hasServiceType = [...datasetIndexes].some(
-    (index) => datasets[index]?.service_type_available,
-  );
-  const hasServiceName = [...datasetIndexes].some(
-    (index) => datasets[index]?.service_name_available,
-  );
   return (row) => {
-    if (offlineField(row, "type") !== "OPD") return false;
-    if (hasServiceType) {
+    const type = String(offlineField(row, "type") || "").trim().toLowerCase();
+    if (!["opd", "service"].includes(type)) return false;
+    const dataset = datasets[offlineField(row, "dataset")];
+    if (dataset?.service_type_available) {
       return String(offlineField(row, "serviceType") || "").trim().toLowerCase()
         === "consultation";
     }
-    if (hasServiceName) {
+    if (dataset?.service_name_available) {
       return String(offlineField(row, "service") || "")
         .toLowerCase().includes("consultation");
     }
@@ -380,8 +377,8 @@ function offlineConsultationMatcher(schemaRows) {
   };
 }
 
-function offlineConsultationCount(rows, schemaRows = rows) {
-  const isConsultation = offlineConsultationMatcher(schemaRows);
+function offlineConsultationCount(rows) {
+  const isConsultation = offlineConsultationMatcher();
   return rows.filter(isConsultation).length;
 }
 
@@ -403,8 +400,10 @@ function offlineRanked(map, limit = 10) {
 }
 
 function offlineMonthlyTarget(hospital) {
-  if (hospital === "NIMMS Hospital") return 25500000;
-  if (hospital === "All Hospitals") return 75500000;
+  if (offlineHospitalCapacityKey(hospital) === "nimmsdadri") return 5000000;
+  if (offlineHospitalCapacityKey(hospital) === "nimmshospital") return 25500000;
+  if (offlineHospitalCapacityKey(hospital) === "vedanshhospital") return 5000000;
+  if (hospital === "All Hospitals") return 85500000;
   return 50000000;
 }
 
@@ -471,7 +470,7 @@ function offlineDashboardTarget(monthlyTarget, start, end, months, periods) {
 }
 
 function offlineKpis(
-  rows, hospital, target, selectedDays = offlineSelectedDays(rows), schemaRows = rows,
+  rows, hospital, target, selectedDays = offlineSelectedDays(rows),
 ) {
   const discharge = (row) => offlineField(row, "type") === "Discharge";
   const opd = offlineIsOpdRevenue;
@@ -489,7 +488,7 @@ function offlineKpis(
     credit_due: offlineSum(rows, discharge, "credit"),
     arpp: discharges.length ? ipdRevenue / discharges.length : 0,
     per_day_patient_charge: bedDays ? (ipdRevenue + opdRevenue) / bedDays : 0,
-    opd_consultation: offlineConsultationCount(rows, schemaRows),
+    opd_consultation: offlineConsultationCount(rows),
     admissions,
     discharges: discharges.length,
     bed_days: bedDays,
@@ -503,8 +502,8 @@ function offlineKpis(
 function offlineInsightMoney(value) {
   const amountInCrores = Number(value || 0) / 10000000;
   return `₹${amountInCrores.toLocaleString("en-IN", {
-    minimumFractionDigits: 7,
-    maximumFractionDigits: 7,
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
   })} Cr`;
 }
 
@@ -603,12 +602,12 @@ function offlineServices(rows) {
 
 function offlineCharts(
   rows, kpis, months, monthlyTarget, selectedRange, periods,
-  yearlyTrends = false, schemaRows = rows, selectedDays = null,
+  yearlyTrends = false, selectedDays = null,
 ) {
   const discharge = (row) => offlineField(row, "type") === "Discharge";
   const admission = (row) => offlineField(row, "type") === "Admission";
   const opd = offlineIsOpdRevenue;
-  const isConsultation = offlineConsultationMatcher(schemaRows);
+  const isConsultation = offlineConsultationMatcher();
   const datedDischarges = rows.filter((row) => discharge(row) && offlineField(row, "dod"));
   const granularity = yearlyTrends ? "yearly"
     : new Set(datedDischarges.map((row) => offlineField(row, "dod"))).size > 45 ? "monthly" : "daily";
@@ -669,7 +668,7 @@ function offlineCharts(
   const revenueTrend = offlineBucket(rows, discharge, "dod", granularity, "amount");
   const patientFlowRows = [...patientFlow.values()];
   const opdTrend = offlineBucket(
-    rows, isConsultation, "doa", granularity,
+    rows, isConsultation, "event", granularity,
   );
   const periodRevenueRows = [...periodRevenue.entries()].map(([label, value]) => ({ label, value }));
   const periodDischargeRows = [...periodDischarges.entries()].map(([label, value]) => ({ label, value }));
@@ -802,7 +801,7 @@ function offlineDashboard(query) {
   const target = offlineDashboardTarget(monthlyTarget, start, end, months, periods);
   const selectedDays = offlineSelectedDays(allRows, months, periods, { start, end });
   const kpis = offlineKpis(
-    rows, hospital, target, selectedDays, allRows,
+    rows, hospital, target, selectedDays,
   );
   return {
     hasData: true,
@@ -817,7 +816,6 @@ function offlineDashboard(query) {
     charts: offlineCharts(
       rows, kpis, months, monthlyTarget, selectedRange, periods,
       !hasSelectedRange && !months.length && !periods.length,
-      allRows,
       selectedDays,
     ),
   };
@@ -861,13 +859,25 @@ function offlineRoomCategoryDashboard(query) {
         && (!start || date >= start)
         && (!end || date <= end);
     })
-    .map(({ row, index }) => ({
-      row,
-      roomCategory: String(offlineField(row, "roomCategory") || "").trim(),
-      department: String(offlineField(row, "department") || "").trim()
-        || "Unknown / Not Assigned",
-      patientKey: String(offlineField(row, "patientKey") || `row:${index}`),
-    }));
+    .map(({ row, index }) => {
+      const roomCategory = String(
+        offlineField(row, "roomCategory") || "",
+      ).trim();
+      const dataset = window.__OFFLINE_DATA__.datasets[
+        offlineField(row, "dataset")
+      ];
+      const isSurya = offlineHospitalCapacityKey(dataset?.hospital_name)
+        === "suryahospital";
+      const categoryKey = roomCategory.toLowerCase().replace(/[^a-z0-9]/g, "");
+      return {
+        row,
+        roomCategory: isSurya && categoryKey === "motherside"
+          ? "General Ward" : roomCategory,
+        department: String(offlineField(row, "department") || "").trim()
+          || "Unknown / Not Assigned",
+        patientKey: String(offlineField(row, "patientKey") || `row:${index}`),
+      };
+    });
 
   if (!discharges.length) {
     return {
@@ -897,6 +907,12 @@ function offlineRoomCategoryDashboard(query) {
   const dischargeCounts = new Map();
   const totalPatients = discharges.length;
   const hasHospitalCapacity = offlineHasHospitalBedCapacity(hospital);
+  const hasUnallocatedRoomCapacity = hospital === "All Hospitals"
+    && discharges.some(({ row }) => (
+      offlineHospitalCapacityKey(
+        window.__OFFLINE_DATA__.datasets[row[0]]?.hospital_name,
+      ) === "nimmsdadri"
+    ));
   const selectedDays = start && end
     ? Math.floor((Date.parse(end) - Date.parse(start)) / 86400000) + 1
     : 0;
@@ -936,9 +952,10 @@ function offlineRoomCategoryDashboard(query) {
     dischargeCounts.set(roomCategory, categoryRows.length);
     totalBedDays += categoryBedDays;
     totalRevenue += categoryRevenue;
-    const categoryBedCapacity = offlineRoomCategoryBedCapacity(
+    let categoryBedCapacity = offlineRoomCategoryBedCapacity(
       hospital, roomCategory,
     );
+    if (hasUnallocatedRoomCapacity) categoryBedCapacity = null;
     categoryKpis.push({
       roomCategory,
       occupancy: categoryBedCapacity && selectedDays > 0
@@ -957,9 +974,12 @@ function offlineRoomCategoryDashboard(query) {
   });
 
   const capacityAvailable = hasHospitalCapacity
+    && !hasUnallocatedRoomCapacity
     && selectedDays > 0
     && categoryKpis.every((category) => category.bedCapacity !== null);
-  const capacityMessage = !hasHospitalCapacity
+  const capacityMessage = hasUnallocatedRoomCapacity
+    ? "NIMMS Dadri room-category bed counts are not configured. Its total 50 beds are included in overall occupancy."
+    : !hasHospitalCapacity
     ? "Room-category bed capacities are not configured for this hospital."
     : capacityAvailable
       ? "Occupancy is calculated from reported bed days, room-category bed capacity, and the selected date range."
@@ -1655,8 +1675,8 @@ function offlineComparisonPair(rows, query) {
     }, 0);
   });
   const kpis = [
-    offlineKpis(first, hospital, targets[0], selectedDays[0], scoped),
-    offlineKpis(second, hospital, targets[1], selectedDays[1], scoped),
+    offlineKpis(first, hospital, targets[0], selectedDays[0]),
+    offlineKpis(second, hospital, targets[1], selectedDays[1]),
   ];
   const metricDefs = [
     ["Revenue", "revenue", "currency"], ["IPD revenue", "ipd_revenue", "currency"],
@@ -1695,7 +1715,7 @@ function offlineComparisonPair(rows, query) {
       [labels[1]]: right.get(name) || 0,
     }));
   };
-  const consultation = offlineConsultationMatcher(scoped);
+  const consultation = offlineConsultationMatcher();
   const dischargeDepartments = [
     countBy(first, (row) => offlineField(row, "type") === "Discharge", "department"),
     countBy(second, (row) => offlineField(row, "type") === "Discharge", "department"),
@@ -1872,7 +1892,7 @@ function offlineComparisonCountTrend(first, second, filters, kind, titleName) {
     return year * 12 + month;
   };
   const rangeDays = ranges.map(([start, end]) => dateNumber(end) - dateNumber(start) + 1);
-  const isConsultation = offlineConsultationMatcher([...first, ...second]);
+  const isConsultation = offlineConsultationMatcher();
   const monthly = mode === "Year" && (!filters.month || filters.month === "All Months");
   const longRange = mode === "Last Months" || (mode === "From-To" && Math.max(...rangeDays) > 62);
   const groupedFor = (rows, range) => {

@@ -126,10 +126,10 @@ class ScraperImporterTests(unittest.TestCase):
         ]
 
         nimms_result = scraper_importer.save_daily_scraper_archive(
-            "NIMMS Hospital", "2026-10-05", reports, archive_folder
+            "NIMMS Multi Super Speciality Hospital", "2026-10-05", reports, archive_folder
         )
         scraper_importer.save_daily_scraper_archive(
-            "NIMMS Hospital", "2026-10-05", reports, archive_folder
+            "NIMMS Multi Super Speciality Hospital", "2026-10-05", reports, archive_folder
         )
         surya_result = scraper_importer.save_daily_scraper_archive(
             "Surya Hospital", "2026-10-05", reports, archive_folder
@@ -144,7 +144,7 @@ class ScraperImporterTests(unittest.TestCase):
         try:
             self.assertEqual(
                 workbook.sheetnames,
-                ["NIMMS Hospital", "Surya Hospital"],
+                ["NIMMS Multi Super Speciality", "Surya Hospital"],
             )
             for hospital in workbook.sheetnames:
                 sheet = workbook[hospital]
@@ -172,7 +172,7 @@ class ScraperImporterTests(unittest.TestCase):
         )
         dashboard_service.upload_files(
             [("manual-admissions.xlsx", manual_report)],
-            hospital_name="NIMMS Hospital",
+            hospital_name="NIMMS Multi Super Speciality Hospital",
         )
         self._write_batch("2026-10-22", include_incremental_old=True)
         scraper_importer.import_scraper_folder()
@@ -184,7 +184,7 @@ class ScraperImporterTests(unittest.TestCase):
             "Service Final Amount": 500,
         }])
         database.commit_scraper_archive_snapshot(
-            "NIMMS Hospital",
+            "NIMMS Multi Super Speciality Hospital",
             pd.DataFrame(),
             "previous-scraper-hash",
             {"2025-12-01": previous_archive},
@@ -210,7 +210,7 @@ class ScraperImporterTests(unittest.TestCase):
         self.assertEqual(len(status["candidateFiles"]), 3)
 
         imported = scraper_importer.import_scraper_folder()
-        dataset_id = database.raw_dataset_id("NIMMS Hospital")
+        dataset_id = database.raw_dataset_id("NIMMS Multi Super Speciality Hospital")
         active = database.load_hospital_data(
             dataset_id=dataset_id,
             source_file="Combined raw reports",
@@ -235,7 +235,7 @@ class ScraperImporterTests(unittest.TestCase):
         self.assertTrue(
             complete["DOA"].fillna("").astype(str).str.contains("2026-08-01").any()
         )
-        self.assertIn("NIMMS Hospital", set(all_hospitals["hospital_name"]))
+        self.assertIn("NIMMS Multi Super Speciality Hospital", set(all_hospitals["hospital_name"]))
         self.assertIn(
             "2026-08-01",
             set(backend.comparison_event_dates(comparison_dates).dt.strftime("%Y-%m-%d")),
@@ -249,11 +249,11 @@ class ScraperImporterTests(unittest.TestCase):
             if item["dataset_id"] == dataset_id
         )
         self.assertEqual(saved["record_count"], len(complete))
-        self.assertEqual(len(database.list_report_uploads("NIMMS Hospital")), 4)
+        self.assertEqual(len(database.list_report_uploads("NIMMS Multi Super Speciality Hospital")), 4)
         self.assertEqual(list(scraper_importer.SCRAPER_FOLDER.glob("*.xlsx")), [])
         self.assertEqual(
             [item["event_date"] for item in database.list_scraper_archive_days(
-                "NIMMS Hospital"
+                "NIMMS Multi Super Speciality Hospital"
             )],
             ["2025-12-01"],
         )
@@ -269,7 +269,7 @@ class ScraperImporterTests(unittest.TestCase):
 
         self.assertEqual(repeated_import["active_rows"], 7)
         self.assertEqual(len(repeated_data), 8)
-        self.assertEqual(len(database.list_report_uploads("NIMMS Hospital")), 4)
+        self.assertEqual(len(database.list_report_uploads("NIMMS Multi Super Speciality Hospital")), 4)
         self.assertEqual(list(scraper_importer.SCRAPER_FOLDER.glob("*.xlsx")), [])
 
     def test_expired_scrape_days_are_archived_and_remain_in_dashboard(self):
@@ -283,13 +283,13 @@ class ScraperImporterTests(unittest.TestCase):
         )
         imported = scraper_importer.import_scraper_folder()
 
-        archived_days = database.list_scraper_archive_days("NIMMS Hospital")
+        archived_days = database.list_scraper_archive_days("NIMMS Multi Super Speciality Hospital")
         combined = database.load_hospital_data(
-            hospital_name="NIMMS Hospital",
+            hospital_name="NIMMS Multi Super Speciality Hospital",
             source_file="Combined raw reports",
         )
         dashboard = dashboard_service.get_dashboard({
-            "hospital": "NIMMS Hospital",
+            "hospital": "NIMMS Multi Super Speciality Hospital",
         })
 
         self.assertGreater(imported["archived_rows"], 0)
@@ -345,7 +345,7 @@ class ScraperImporterTests(unittest.TestCase):
             "Service Final Amount": 100,
         }])
         database.commit_scraper_archive_snapshot(
-            "NIMMS Hospital",
+            "NIMMS Multi Super Speciality Hospital",
             pd.DataFrame(),
             "first-hash",
             {"2026-08-01": first_day},
@@ -360,7 +360,7 @@ class ScraperImporterTests(unittest.TestCase):
             "Service Final Amount": 150,
         }])
         database.commit_scraper_archive_snapshot(
-            "NIMMS Hospital",
+            "NIMMS Multi Super Speciality Hospital",
             pd.DataFrame(),
             "second-hash",
             {"2026-08-01": added_day},
@@ -370,7 +370,7 @@ class ScraperImporterTests(unittest.TestCase):
         )
 
         archived = database.load_hospital_data(
-            hospital_name="NIMMS Hospital",
+            hospital_name="NIMMS Multi Super Speciality Hospital",
             source_file="Combined raw reports",
         )
         self.assertEqual(set(archived["UHID"]), {"U-OLD-1", "U-OLD-2"})
@@ -389,7 +389,7 @@ class ScraperImporterTests(unittest.TestCase):
         self.assertEqual(imported["hospital"], "Surya Hospital")
         self.assertEqual(imported["sourceFilesProcessed"], 3)
         nimms_rows = database.load_hospital_data(
-            hospital_name="NIMMS Hospital",
+            hospital_name="NIMMS Multi Super Speciality Hospital",
             source_file="Combined raw reports",
         )
         surya_rows = database.load_hospital_data(
@@ -398,12 +398,12 @@ class ScraperImporterTests(unittest.TestCase):
         )
         self.assertEqual(set(nimms_rows["UHID"]), {"U-OLD", "U-NEW"})
         self.assertEqual(set(surya_rows["UHID"]), {"U-OLD", "U-NEW"})
-        self.assertEqual(len(database.list_report_uploads("NIMMS Hospital")), 3)
+        self.assertEqual(len(database.list_report_uploads("NIMMS Multi Super Speciality Hospital")), 3)
         self.assertEqual(len(database.list_report_uploads("Surya Hospital")), 3)
         self.assertEqual(list(surya_folder.glob("*.xlsx")), [])
 
     def test_scraper_import_rejects_unsupported_hospitals(self):
-        with self.assertRaisesRegex(ValueError, "available for NIMMS Hospital"):
+        with self.assertRaisesRegex(ValueError, "available for NIMMS Multi Super Speciality Hospital"):
             scraper_importer.get_scraper_status(hospital_name="Unknown Hospital")
 
     def test_deleting_archive_dataset_removes_archive_files_and_state(self):
@@ -414,7 +414,7 @@ class ScraperImporterTests(unittest.TestCase):
             "Service Final Amount": 100,
         }])
         result = database.commit_scraper_archive_snapshot(
-            "NIMMS Hospital",
+            "NIMMS Multi Super Speciality Hospital",
             pd.DataFrame(),
             "archive-hash",
             {"2026-08-01": old_row},
@@ -429,8 +429,8 @@ class ScraperImporterTests(unittest.TestCase):
         self.assertEqual(database.delete_dataset(result["dataset_id"]), 1)
 
         self.assertFalse(archive_path.exists())
-        self.assertIsNone(database.get_scraper_import_state("NIMMS Hospital"))
-        self.assertEqual(database.list_scraper_archive_days("NIMMS Hospital"), [])
+        self.assertIsNone(database.get_scraper_import_state("NIMMS Multi Super Speciality Hospital"))
+        self.assertEqual(database.list_scraper_archive_days("NIMMS Multi Super Speciality Hospital"), [])
 
     def test_scraper_endpoints_are_available_for_manage_data(self):
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), DashboardHandler)
@@ -444,7 +444,7 @@ class ScraperImporterTests(unittest.TestCase):
             response = connection.getresponse()
             payload = json.loads(response.read().decode("utf-8"))
             self.assertEqual(response.status, 200)
-            self.assertEqual(payload["hospital"], "NIMMS Hospital")
+            self.assertEqual(payload["hospital"], "NIMMS Multi Super Speciality Hospital")
             self.assertTrue(payload["folderExists"])
             self.assertFalse(payload["ready"])
             self._write_batch("2026-10-24")

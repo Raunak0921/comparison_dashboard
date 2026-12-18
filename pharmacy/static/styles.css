@@ -103,19 +103,22 @@ input:focus, select:focus { outline: 2px solid #8ccdc7; outline-offset: 1px; bor
 .hospital-monthly-panel { padding: 2px 18px 16px; }
 .hospital-monthly-panel .section-heading { margin-bottom: 5px; }
 .hospital-monthly-panel .section-heading h2 { font-size: 16px; }
-.hospital-monthly-chart { min-width: 0; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); align-items: stretch; gap: 4px; min-height: 230px; padding: 8px 4px 0; border-bottom: 1px solid var(--line); }
-.hospital-month-group { min-width: 0; display: grid; grid-template-rows: 1fr auto; gap: 8px; padding: 0 2px 8px; border-radius: 6px 6px 0 0; }
-.hospital-month-bars { height: 185px; display: flex; align-items: end; justify-content: center; gap: 3px; border-bottom: 1px solid #cbd7df; }
+.hospital-monthly-chart { min-width: 0; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(112px, 1fr); grid-template-rows: minmax(0, 1fr); align-items: stretch; gap: 4px; min-height: 270px; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; padding: 8px 4px 0; border-bottom: 1px solid var(--line); }
+.hospital-month-group { min-width: 0; display: grid; grid-template-rows: 58px 145px auto; gap: 5px; padding: 0 2px 8px; border-radius: 6px 6px 0 0; }
+.hospital-month-values { display: grid; grid-auto-rows: minmax(13px, auto); align-content: center; gap: 1px; min-height: 58px; padding: 2px 1px; }
+.hospital-month-bars { height: 145px; display: flex; align-items: end; justify-content: center; gap: 3px; border-bottom: 1px solid #cbd7df; }
 .hospital-month-series { flex: 1 1 0; min-width: 0; height: 100%; }
-.hospital-month-value { position: absolute; left: 50%; bottom: calc(var(--bar-height, 0%) + 5px); z-index: 1; display: block; width: 100%; max-width: 100%; transform: translateX(-50%); font-size: clamp(8px, 0.72vw, 14px); font-weight: 850; font-variant-numeric: tabular-nums; line-height: 1.25; text-align: center; overflow-wrap: anywhere; }
-.hospital-month-series:nth-child(1) .hospital-month-value { color: #075b55; }
-.hospital-month-series:nth-child(2) .hospital-month-value { color: #3545a0; }
-.hospital-month-series:nth-child(3) .hospital-month-value { color: #85400c; }
+.hospital-month-value { display: block; min-width: 0; overflow: hidden; color: var(--muted); font-size: clamp(8px, 0.65vw, 11px); font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1.2; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
+.hospital-month-value.hospital-0 { color: #075b55; }
+.hospital-month-value.hospital-1 { color: #3545a0; }
+.hospital-month-value.hospital-2 { color: #85400c; }
+.hospital-month-value.hospital-3 { color: #593354; }
 .hospital-month-track { position: relative; display: block; height: 100%; }
 .hospital-month-bar { position: absolute; bottom: 0; left: 50%; width: min(26px, 80%); min-height: 0; transform: translateX(-50%); border-radius: 5px 5px 0 0; }
 .hospital-month-bar.hospital-0 { background: linear-gradient(180deg, #22a99e, #087f78); }
 .hospital-month-bar.hospital-1 { background: linear-gradient(180deg, #8998f5, #5968cf); }
 .hospital-month-bar.hospital-2 { background: linear-gradient(180deg, #f0ad57, #d67b21); }
+.hospital-month-bar.hospital-3 { background: linear-gradient(180deg, #8c5684, #563050); }
 .hospital-month-label { min-height: 20px; color: var(--ink); font-size: clamp(7px, .72vw, 12px); font-weight: 650; line-height: 1.2; text-align: center; overflow-wrap: anywhere; }
 .hospital-monthly-legend { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 10px; color: var(--muted); font-size: 11px; }
 .hospital-monthly-legend span { display: inline-flex; align-items: center; gap: 6px; }
@@ -123,6 +126,9 @@ input:focus, select:focus { outline: 2px solid #8ccdc7; outline-offset: 1px; bor
 .hospital-monthly-legend .hospital-key-0 { background: #138a83; }
 .hospital-monthly-legend .hospital-key-1 { background: #5968cf; }
 .hospital-monthly-legend .hospital-key-2 { background: #d67b21; }
+.hospital-monthly-legend .hospital-key-3 { background: #563050; }
+.exact-money-value { cursor: help; }
+.exact-money-value:focus-visible { border-radius: 2px; outline: 2px solid #8ccdc7; outline-offset: 2px; }
 .supplier-chart-filter { display: grid; gap: 4px; min-width: 155px; color: var(--muted); font-size: 12px; font-weight: 650; }
 .supplier-chart-filter select { width: 100%; min-height: 32px; padding: 5px 8px; font-size: 13px; }
 .supplier-chart { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; gap: 12px; padding: 2px 2px 4px; }
@@ -131,6 +137,13 @@ input:focus, select:focus { outline: 2px solid #8ccdc7; outline-offset: 1px; bor
 .supplier-group-label { margin: 0 0 2px; padding-bottom: 5px; border-bottom: 1px solid var(--line); color: var(--ink); font-size: 12px; }
 .supplier-ranking-table { width: 100%; height: 100%; table-layout: fixed; border-collapse: collapse; font-size: 11px; }
 .supplier-ranking-visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.supplier-ranking-table-head th { background: #f7f9fb; }
+.supplier-chart-all .supplier-ranking-table { height: auto; }
+.supplier-chart-all .supplier-ranking-name { text-transform: none; }
+.supplier-chart-compact.supplier-chart-all .supplier-ranking-table th:first-child,
+.supplier-chart-compact.supplier-chart-all .supplier-ranking-table td:first-child { width: 40px; }
+.supplier-chart-compact.supplier-chart-all .supplier-ranking-table th:nth-child(3),
+.supplier-chart-compact.supplier-chart-all .supplier-ranking-table td:nth-child(3) { width: 120px; }
 .supplier-ranking-table th, .supplier-ranking-table td { padding: 4px 5px; border-bottom: 1px solid #e8eef2; line-height: 1.3; text-align: left; vertical-align: top; }
 .supplier-ranking-table th { color: var(--muted); font-size: 10px; font-weight: 750; }
 .supplier-ranking-table th:first-child, .supplier-ranking-table td:first-child { width: 42px; }
@@ -227,6 +240,7 @@ tbody tr:hover { background: #f8fbfc; }
 .hospital-facility-title::before { flex: 0 0 7px; width: 7px; height: 7px; margin-top: 3px; border-radius: 50%; background: #138a83; content: ""; }
 .hospital-facility-title.hospital-key-1::before { background: #5968cf; }
 .hospital-facility-title.hospital-key-2::before { background: #d67b21; }
+.hospital-facility-title.hospital-key-3::before { background: #563050; }
 .hospital-comparison-hospital-data { min-width: 0; text-align: right; }
 .hospital-comparison-value { display: block; color: var(--ink); font-size: clamp(12px, .85vw, 15px); font-weight: 820; font-variant-numeric: tabular-nums; line-height: 1.3; overflow-wrap: anywhere; }
 .hospital-comparison-value.pending-outstanding { color: #b94a48; }
@@ -261,18 +275,20 @@ body[data-module="hospitals"] .filters select { min-height: 30px; padding: 4px 8
 body[data-module="hospitals"] .filters .apply-button { min-height: 30px; align-self: end; }
 body[data-module="hospitals"] .comparison-caption { min-height: 0; margin: 5px 0 0; font-size: 11px; }
 .hospital-suppliers-panel { padding: 8px 18px 18px; border-top: 1px solid var(--line); }
-.hospital-supplier-charts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.hospital-supplier-charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.hospital-supplier-charts.hospital-supplier-charts-all { grid-template-columns: minmax(0, 1fr); }
 .hospital-supplier-card { min-width: 0; padding: 11px; border: 1px solid #b9c9d6; border-top: 3px solid var(--teal); border-radius: 9px; background: #fbfcfd; }
 .hospital-supplier-card:nth-child(2) { border-top-color: #5968cf; }
 .hospital-supplier-card:nth-child(3) { border-top-color: #d67b21; }
+.hospital-supplier-card:nth-child(4) { border-top-color: #563050; }
 .hospital-supplier-card-title { display: flex; align-items: center; gap: 7px; min-height: 34px; margin: 0 0 9px; color: var(--ink); font-size: 14px; font-weight: 750; }
 .hospital-supplier-card-title::before { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--teal); content: ""; }
 .hospital-supplier-card-title.hospital-key-1::before { background: #5968cf; }
 .hospital-supplier-card-title.hospital-key-2::before { background: #d67b21; }
-.supplier-chart-compact { grid-template-columns: minmax(0, 1fr); gap: 8px; }
-.supplier-chart-compact .supplier-chart-pair { grid-column: 1 / -1; }
-.hospital-supplier-card .supplier-chart-compact > .supplier-chart-pair:first-child { min-height: 290px; }
-.hospital-supplier-card .supplier-chart-compact .supplier-chart-pair .supplier-ranking-table tbody tr { height: 52px; }
+.hospital-supplier-card-title.hospital-key-3::before { background: #563050; }
+.supplier-chart-compact { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.supplier-chart-compact > .empty-cell { grid-column: 1 / -1; }
+.hospital-supplier-card .supplier-ranking-name { text-transform: none; }
 .hospital-supplier-card .supplier-chart-compact .supplier-chart-pair .supplier-ranking-table tbody td { vertical-align: middle; }
 tbody tr:last-child td { border-bottom: 0; }
 .facility-filter-button { max-width: 100%; padding: 1px 3px; border: 0; border-radius: 4px; background: transparent; color: var(--ink); font: inherit; text-align: left; overflow-wrap: anywhere; white-space: normal; cursor: pointer; }
@@ -367,7 +383,7 @@ footer { text-align: center; color: #8091a0; font-size: 12px; padding: 3px; }
   .facility-panel tbody .empty-cell::before { content: none; }
   .facility-panel .facility-change { margin-left: 0; }
 }
-@media (max-width: 760px) { .hospital-supplier-charts { grid-template-columns: 1fr; } }
+@media (max-width: 1000px) { .hospital-supplier-charts { grid-template-columns: 1fr; } }
 @media (max-width: 760px) {
   .supplier-chart { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .supplier-chart-group { grid-column: 1 / -1; }
@@ -414,11 +430,12 @@ footer { text-align: center; color: #8091a0; font-size: 12px; padding: 3px; }
   .month-chart-values .month-chart-change { font-size: 6px; }
   .month-chart-bars { height: 75px; gap: 1px; }
   .month-chart-label { min-height: 22px; font-size: 6px; }
-  .hospital-monthly-chart { min-height: 160px; gap: 2px; }
-  .hospital-month-group { gap: 4px; padding: 0 1px 4px; }
-  .hospital-month-bars { height: 125px; gap: 1px; }
-  .hospital-month-value { font-size: 6px; }
-  .hospital-month-label { min-height: 18px; font-size: 6px; }
+  .hospital-monthly-chart { min-height: 225px; grid-auto-columns: minmax(100px, 1fr); gap: 2px; }
+  .hospital-month-group { grid-template-rows: 54px 120px auto; gap: 3px; padding: 0 1px 4px; }
+  .hospital-month-values { grid-auto-rows: minmax(12px, auto); min-height: 54px; }
+  .hospital-month-bars { height: 120px; gap: 1px; }
+  .hospital-month-value { font-size: 7px; }
+  .hospital-month-label { min-height: 18px; font-size: 7px; }
   .chart-panel .section-heading { align-items: flex-start; }
   .chart-heading-actions { align-items: flex-end; }
   .chart-metric { min-width: 0; width: 130px; }
@@ -430,6 +447,7 @@ footer { text-align: center; color: #8091a0; font-size: 12px; padding: 3px; }
   .supplier-ranking-table th:nth-child(3), .supplier-ranking-table td:nth-child(3) { width: 116px; }
   .supplier-chart-compact .supplier-ranking-table th:nth-child(3),
   .supplier-chart-compact .supplier-ranking-table td:nth-child(3) { width: 90px; }
+  .supplier-chart-compact { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .hospital-comparison-summary { min-height: 38px; padding: 5px 11px; }
   .hospital-facility-summary-section { padding: 5px 8px 7px; }
   .hospital-monthly-panel { padding: 2px 11px 12px; }

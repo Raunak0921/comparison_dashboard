@@ -44,6 +44,20 @@ def admission_headers():
 
 
 class TestReportCombiner(unittest.TestCase):
+    def test_datetime_coercion_preserves_already_normalized_series(self):
+        dates = pd.Series(
+            [pd.Timestamp("2026-07-13"), pd.NaT],
+            index=[2, 5],
+            dtype="datetime64[ns]",
+        )
+
+        with patch("comparison.backend.pd.to_datetime") as parse_dates:
+            parsed = backend._coerce_datetime(dates)
+
+        parse_dates.assert_not_called()
+        self.assertTrue(parsed.equals(dates))
+        self.assertEqual(parsed.index.tolist(), [2, 5])
+        self.assertTrue(pd.isna(parsed.iloc[1]))
     def test_inspects_incoming_reports_without_combining_rows(self):
         admission = csv_report(
             admission_headers(),
@@ -284,6 +298,11 @@ class TestReportCombiner(unittest.TestCase):
         self.assertEqual(unpaired_admission["DOD"], "")
         self.assertEqual(unpaired_admission["Bed Days"], "")
         self.assertEqual(admission_row["Panel Name"], "TPA")
+        self.assertEqual(
+            admission_row["Source Panel Name"],
+            "Bajaj Allianz General Insurance",
+        )
+        self.assertEqual(unpaired_admission["Source Panel Name"], "Cash")
         self.assertEqual(
             merged.loc[merged["Type"] == "Admission", "Panel Name"].tolist(),
             ["TPA", "Cash", "Ayushman", "ECHS", "CAPF", "CGHS", "TPA"],

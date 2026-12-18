@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#102f49">
   <title>Vedansh Group of Hospitals · Executive Dashboard</title>
-  <link rel="stylesheet" href="/assets/dashboard.css?v=20261214-room-summary-v51">
-  <script src="/assets/dashboard.js?v=20261214-room-summary-v67" defer></script>
-  <link rel="stylesheet" href="/assets/prediction.css?v=20261019-interactive-forecast-charts">
-  <script src="/assets/prediction.js?v=20261019-opd-services-db-filter" defer></script>
+  <link rel="stylesheet" href="/assets/dashboard.css?v=20261218-comparison-bar-sizing-v56">
+  <script src="/assets/dashboard.js?v=20261218-two-decimal-values-v77" defer></script>
+  <link rel="stylesheet" href="/assets/prediction.css?v=20261218-prediction-layout-v1">
+  <script src="/assets/prediction.js?v=20261218-prediction-kpi-filter-v4" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -203,8 +203,8 @@
           <div class="target-progress-wrap">
             <div class="target-progress-stat target-progress-target">
               <span>Cumulative target</span>
-              <strong id="target-progress-target">₹0 Cr</strong>
-              <small id="target-progress-monthly">Monthly target: ₹0 Cr</small>
+              <strong id="target-progress-target">₹0</strong>
+              <small id="target-progress-monthly">Monthly target: ₹0</small>
             </div>
             <div
               class="target-progress-ring"
@@ -246,11 +246,11 @@
             <div class="target-progress-results">
               <div class="target-progress-stat target-progress-achieved">
                 <span>Achieved</span>
-                <strong id="target-progress-actual">₹0 Cr</strong>
+                <strong id="target-progress-actual">₹0</strong>
               </div>
               <div class="target-progress-stat target-progress-remaining">
                 <span id="target-progress-balance-label">Remaining target</span>
-                <strong id="target-progress-remaining">₹0 Cr</strong>
+                <strong id="target-progress-remaining">₹0</strong>
               </div>
             </div>
           </div>
@@ -263,11 +263,11 @@
               <div><h3>Financial position by panel</h3></div>
               <span class="legend">
                 <i class="legend-dot teal"></i>Revenue
-                <i class="legend-dot blue"></i>Collection
+                <i class="legend-dot blue"></i>Settled
                 <i class="legend-dot orange"></i>Pending
               </span>
             </div>
-            <div class="chart-wrap"><canvas id="panel-performance-chart" aria-label="Panel revenue, collection, and pending grouped bar chart"></canvas></div>
+            <div class="chart-wrap"><canvas id="panel-performance-chart" aria-label="Panel revenue, settled, and pending grouped bar chart"></canvas></div>
           </article>
         </section>
         <section class="dashboard-insights">
@@ -426,7 +426,7 @@
             <div class="chart-wrap full-view-chart-wrap">
               <canvas id="chart-full-view-canvas"></canvas>
             </div>
-            <div id="chart-full-view-pie-legend" class="pie-chart-full-view-legend" role="group" aria-label="Pie chart categories"></div>
+            <div id="chart-full-view-pie-legend" class="pie-chart-full-view-legend" role="group" aria-label="Doughnut chart categories"></div>
           </div>
           <div id="chart-full-view-details" class="pie-chart-full-view-details" hidden></div>
           <div id="comparison-chart-full-view-legend" class="comparison-chart-legend" role="group" aria-label="Comparison chart colors" hidden></div>

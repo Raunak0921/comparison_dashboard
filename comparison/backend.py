@@ -1,17 +1,21 @@
 import calendar
 import re
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 import pandas as pd
 
-TOTAL_BEDS = 182
+TOTAL_BEDS = 100
 NIMMS_TOTAL_BEDS = 61
+NIMMS_DADRI_TOTAL_BEDS = 50
 VEDANSH_TOTAL_BEDS = 90
-ALL_HOSPITALS_TOTAL_BEDS = TOTAL_BEDS + NIMMS_TOTAL_BEDS + VEDANSH_TOTAL_BEDS
+ALL_HOSPITALS_TOTAL_BEDS = (
+    TOTAL_BEDS + NIMMS_TOTAL_BEDS + NIMMS_DADRI_TOTAL_BEDS + VEDANSH_TOTAL_BEDS
+)
 DEFAULT_TARGET = 50_000_000
 NIMMS_MONTHLY_REVENUE_TARGET = 25_500_000
+NIMMS_DADRI_MONTHLY_REVENUE_TARGET = 5_000_000
 SURYA_MONTHLY_REVENUE_TARGET = 50_000_000
-VEDANSH_MONTHLY_REVENUE_TARGET = 10_000_000
+VEDANSH_MONTHLY_REVENUE_TARGET = 5_000_000
 PERIOD_OPTIONS = ["1-10 Days", "11-20 Days", "21-31 Days"]
 OPD_REVENUE_TYPES = frozenset({"opd", "service", "emergency", "daycare"})
 
@@ -137,6 +141,9 @@ def normalize_dataframe_columns(df):
 def _coerce_datetime(values):
     """Parse mixed hospital date formats without exposing object values to .dt."""
     series = values if isinstance(values, pd.Series) else pd.Series(values)
+    if pd.api.types.is_datetime64_ns_dtype(series.dtype):
+        return series
+
     parsed = pd.Series(pd.NaT, index=series.index, dtype="datetime64[ns]")
     text = series.astype("string").str.strip()
     numeric_text = text.str.fullmatch(r"[+-]?\d+(?:\.\d+)?").fillna(False)
@@ -470,17 +477,20 @@ def calculate_kpis(
 
 
 def monthly_revenue_target(hospital):
-    hospital_name = str(hospital).strip().casefold()
-    if hospital_name.startswith("nimms hospital"):
+    hospital_key = re.sub(r"[^a-z0-9]", "", str(hospital).casefold())
+    if hospital_key.startswith("nimmsdadri"):
+        return NIMMS_DADRI_MONTHLY_REVENUE_TARGET
+    if hospital_key.startswith(("nimmshospital", "nimmsmultisuperspecialityhospital")):
         return NIMMS_MONTHLY_REVENUE_TARGET
-    if hospital_name.startswith("surya hospital"):
+    if hospital_key.startswith("suryahospital"):
         return SURYA_MONTHLY_REVENUE_TARGET
-    if hospital_name.startswith("vedansh hospital"):
+    if hospital_key.startswith("vedanshhospital"):
         return VEDANSH_MONTHLY_REVENUE_TARGET
-    if hospital_name == "all hospitals":
+    if hospital_key == "allhospitals":
         return (
             SURYA_MONTHLY_REVENUE_TARGET
             + NIMMS_MONTHLY_REVENUE_TARGET
+            + NIMMS_DADRI_MONTHLY_REVENUE_TARGET
             + VEDANSH_MONTHLY_REVENUE_TARGET
         )
     return DEFAULT_TARGET
@@ -488,7 +498,9 @@ def monthly_revenue_target(hospital):
 
 def total_beds_for_hospital(hospital):
     hospital_key = re.sub(r"[^a-z0-9]", "", str(hospital).casefold())
-    if hospital_key.startswith("nimmshospital"):
+    if hospital_key.startswith("nimmsdadri"):
+        return NIMMS_DADRI_TOTAL_BEDS
+    if hospital_key.startswith(("nimmshospital", "nimmsmultisuperspecialityhospital")):
         return NIMMS_TOTAL_BEDS
     if hospital_key.startswith("vedanshhospital"):
         return VEDANSH_TOTAL_BEDS
@@ -1102,7 +1114,26 @@ def format_money_cr(value):
     return f"₹{formatted} Cr"
 
 
-def _insight_money(value):
+def format_money_inr(value):
+    amount = Decimal(str(value or 0))
+    rounded = abs(amount).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    integer, fraction = f"{rounded:.2f}".split(".")
+    if len(integer) > 3:
+        prefix = integer[:-3]
+        groups = []
+        while prefix:
+            groups.append(prefix[-2:])
+            prefix = prefix[:-2]
+        integer = f"{','.join(reversed(groups))},{integer[-3:]}"
+    fraction = fraction.rstrip("0")
+    formatted = integer + (f".{fraction}" if fraction else "")
+    sign = "-" if amount < 0 and rounded else ""
+    return f"₹{sign}{formatted}"
+
+
+def _insight_money(value, currency_unit="crores"):
+    if currency_unit == "rupees":
+        return format_money_inr(value)
     return format_money_cr(value)
 
 
@@ -1132,7 +1163,12 @@ def opd_gross_and_discount(df):
     return float(gross_amounts.sum()), float((gross_amounts - final_amounts).sum())
 
 
-def insights(df, monthly_target=DEFAULT_TARGET, selected_days=None):
+def insights(
+    df,
+    monthly_target=DEFAULT_TARGET,
+    selected_days=None,
+    currency_unit="crores",
+):
     empty = {
         "department": "—",
         "doctor": "—",
@@ -1197,7 +1233,7 @@ def insights(df, monthly_target=DEFAULT_TARGET, selected_days=None):
         if name == "—":
             return "—"
         return (
-            f"{name} · {_insight_money(amount)} "
+            f"{name} · {_insight_money(amount, currency_unit)} "
             f"({share(amount, ipd_total):.0f}% of IPD revenue)"
         )
 
@@ -1228,7 +1264,7 @@ def insights(df, monthly_target=DEFAULT_TARGET, selected_days=None):
             "icon": "🏆",
             "label": "Best earning day",
             "value": (
-                f"{best_day.strftime('%d %b').lstrip('0')} · {_insight_money(date_revenue[best_day])}"
+                f"{best_day.strftime('%d %b').lstrip('0')} · {_insight_money(date_revenue[best_day], currency_unit)}"
                 if best_day is not None else "—"
             ),
         },
@@ -1248,30 +1284,30 @@ def insights(df, monthly_target=DEFAULT_TARGET, selected_days=None):
             "icon": "💳",
             "label": "Credit due pending",
             "value": (
-                f"{_insight_money(pending)} ({share(pending, ipd_billing):.0f}% of IPD billing)"
+                f"{_insight_money(pending, currency_unit)} ({share(pending, ipd_billing):.0f}% of IPD billing)"
                 if pending is not None else "—"
             ),
         },
         {
             "icon": "🧾",
             "label": "OPD, emergency & daycare gross amount",
-            "value": _insight_money(opd_gross) if opd_gross is not None else "—",
+            "value": _insight_money(opd_gross, currency_unit) if opd_gross is not None else "—",
         },
         {
             "icon": "✅",
             "label": "OPD, emergency & daycare final amount",
             "value": (
-                f"{_insight_money(opd_total)} ({share(opd_total, opd_gross):.0f}% of gross)"
-                if opd_gross is not None and opd_gross > 0 else _insight_money(opd_total)
+                f"{_insight_money(opd_total, currency_unit)} ({share(opd_total, opd_gross):.0f}% of gross)"
+                if opd_gross is not None and opd_gross > 0 else _insight_money(opd_total, currency_unit)
             ),
         },
         {
             "icon": "🏷️",
             "label": "OPD, emergency & daycare discount / concession",
             "value": (
-                f"{_insight_money(discount)} ({share(discount, opd_gross):.0f}% of gross)"
+                f"{_insight_money(discount, currency_unit)} ({share(discount, opd_gross):.0f}% of gross)"
                 if discount is not None and opd_gross and discount > 0 else (
-                    _insight_money(discount) if discount is not None else "—"
+                    _insight_money(discount, currency_unit) if discount is not None else "—"
                 )
             ),
         },

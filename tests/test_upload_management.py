@@ -83,18 +83,43 @@ class UploadManagementTests(unittest.TestCase):
     def test_empty_database_still_offers_hospitals_for_upload(self):
         options = dashboard_service.dashboard_options()
 
-        self.assertIn("NIMMS Hospital", options["hospitals"])
+        self.assertIn("NIMMS Multi Super Speciality Hospital", options["hospitals"])
+        self.assertIn("NIMMS Dadri", options["hospitals"])
         self.assertIn("Surya Hospital", options["hospitals"])
         self.assertEqual(options["defaultHospital"], "All Hospitals")
         self.assertEqual(options["datasets"], [])
         self.assertEqual(options["dateRange"], {"start": None, "end": None})
+
+    def test_nimms_dadri_can_be_uploaded_and_shown_in_all_hospitals(self):
+        report = make_csv(
+            ["File Id", "UHID", "Doa"],
+            [["D1", "DADRI-1", "2026-08-01"]],
+        )
+
+        uploaded = dashboard_service.upload_files(
+            [("admissions.csv", report)],
+            hospital_name="NIMMS Dadri",
+        )
+
+        self.assertEqual(uploaded["hospital_name"], "NIMMS Dadri")
+        self.assertIn(
+            "NIMMS Dadri",
+            dashboard_service.dashboard_options()["hospitals"],
+        )
+        selected = dashboard_service.get_dashboard({"hospital": "NIMMS Dadri"})
+        all_hospitals = dashboard_service.get_dashboard({
+            "hospital": "All Hospitals",
+        })
+        self.assertEqual(selected["dataset"]["hospital_name"], "NIMMS Dadri")
+        self.assertEqual(selected["kpis"]["admissions"], 1)
+        self.assertEqual(all_hospitals["recordCount"], 1)
 
     def test_all_hospitals_dashboard_combines_saved_hospital_data(self):
         shared = {
             "DOA": "2024-01-15",
             "DOD": "2024-01-15",
             "Month": "January",
-            "Dept. Name": "Medicine",
+            "Dept. Name": "Medicine Team",
             "Doctor Name": "Dr A",
             "Panel Name": "Cash",
             "Type": "OPD",
@@ -106,7 +131,7 @@ class UploadManagementTests(unittest.TestCase):
         }
         database.save_hospital_data(
             pd.DataFrame([{**shared, "UHID": "ALL-HOSPITAL-1"}]),
-            "NIMMS Hospital",
+            "NIMMS Multi Super Speciality Hospital",
             "nimms.xlsx",
             b"all-hospitals-nimms",
         )
@@ -135,18 +160,38 @@ class UploadManagementTests(unittest.TestCase):
 
     def test_hospital_csv_export_contains_rows_for_offline_opd_filters(self):
         database.save_hospital_data(
-            pd.DataFrame([{
-                "DOA": "2025-03-14",
-                "Type": "OPD",
-                "Service Type": "Consultation",
-                "Service Name": "Consultation",
-                "Service Final Amount": 325,
-                "Dept. Name": "Medicine",
-                "Doctor Name": "Dr A",
-                "Panel Name": "Cash",
-                "UHID": "PRIVATE-UHID",
-            }]),
-            "NIMMS Hospital",
+            pd.DataFrame([
+                {
+                    "DOA": "2025-03-14",
+                    "Type": "OPD",
+                    "Service Type": "Consultation",
+                    "Service Name": "Consultation",
+                    "Service Final Amount": 325,
+                    "Dept. Name": "Medicine",
+                    "Doctor Name": "Dr A",
+                    "Panel Name": "Cash",
+                    "UHID": "PRIVATE-UHID",
+                },
+                {
+                    "DOA": "1900-03-23",
+                    "Type": "Service",
+                    "Service Final Amount": 100,
+                    "UHID": "OLD-DATE",
+                },
+                {
+                    "DOA": "2099-03-23",
+                    "Type": "Emergency",
+                    "Service Final Amount": 200,
+                    "Dept. Name": "No Department",
+                    "UHID": "FUTURE-DATE",
+                },
+                {
+                    "Type": "Daycare",
+                    "Service Final Amount": 50,
+                    "UHID": "NO-DATE",
+                },
+            ]),
+            "NIMMS Multi Super Speciality Hospital",
             "nimms-opd.csv",
             b"offline-opd-csv",
         )
@@ -160,7 +205,7 @@ class UploadManagementTests(unittest.TestCase):
             )
             connection.request(
                 "GET",
-                "/api/export.csv?hospital=NIMMS%20Hospital",
+                "/api/export.csv?hospital=NIMMS%20Multi%20Super%20Speciality%20Hospital",
                 headers={"Cookie": "session=test"},
             )
             response = connection.getresponse()
@@ -176,10 +221,20 @@ class UploadManagementTests(unittest.TestCase):
 
         self.assertEqual(response.status, 200)
         self.assertTrue(content_type.startswith("text/csv"))
-        self.assertEqual(rows[0]["Type"], "OPD")
-        self.assertEqual(rows[0]["DOA"], "2025-03-14")
-        self.assertEqual(rows[0]["Service Final Amount"], "325")
-        self.assertEqual(rows[0]["UHID"], "PRIVATE-UHID")
+        rows_by_uhid = {row["UHID"]: row for row in rows}
+        self.assertEqual(set(rows_by_uhid), {
+            "PRIVATE-UHID", "OLD-DATE", "FUTURE-DATE", "NO-DATE",
+        })
+        self.assertEqual(rows_by_uhid["PRIVATE-UHID"]["Type"], "OPD")
+        self.assertEqual(rows_by_uhid["PRIVATE-UHID"]["DOA"], "2025-03-14")
+        self.assertEqual(rows_by_uhid["PRIVATE-UHID"]["Dept. Name"], "Medicine")
+        self.assertEqual(
+            rows_by_uhid["PRIVATE-UHID"]["Service Final Amount"], "325"
+        )
+        self.assertEqual(rows_by_uhid["OLD-DATE"]["DOA"], "1900-03-23")
+        self.assertEqual(rows_by_uhid["FUTURE-DATE"]["DOA"], "2099-03-23")
+        self.assertEqual(rows_by_uhid["FUTURE-DATE"]["Dept. Name"], "Emergency")
+        self.assertEqual(rows_by_uhid["NO-DATE"]["DOA"], "")
 
     def test_plausible_picker_dates_ignore_outliers_but_full_range_keeps_rows(self):
         shared = {
@@ -297,18 +352,18 @@ class UploadManagementTests(unittest.TestCase):
         ])
         first_upload = dashboard_service.upload_files(
             [("first-half-services.csv", first_half)],
-            hospital_name="NIMMS Hospital",
+            hospital_name="NIMMS Multi Super Speciality Hospital",
         )
 
         first_options = dashboard_service.dashboard_options()
         second_upload = dashboard_service.upload_files(
             [("second-half-services.csv", second_half)],
-            hospital_name="NIMMS Hospital",
+            hospital_name="NIMMS Multi Super Speciality Hospital",
         )
 
         options = dashboard_service.dashboard_options()
         result = dashboard_service.get_dashboard({
-            "hospital": "NIMMS Hospital",
+            "hospital": "NIMMS Multi Super Speciality Hospital",
         })
         self.assertEqual(first_upload["dataset_id"], second_upload["dataset_id"])
         self.assertEqual(
@@ -423,7 +478,7 @@ class UploadManagementTests(unittest.TestCase):
         }])
         old_result = database.save_hospital_data(
             old_rows,
-            "NIMMS Hospital",
+            "NIMMS Multi Super Speciality Hospital",
             "existing-merged.xlsx",
             b"existing-merged-workbook",
         )
@@ -434,11 +489,11 @@ class UploadManagementTests(unittest.TestCase):
 
         first = dashboard_service.upload_files(
             [("admission.csv", report_bytes)],
-            hospital_name="NIMMS Hospital",
+            hospital_name="NIMMS Multi Super Speciality Hospital",
         )
         second = dashboard_service.upload_files(
             [("renamed-copy.csv", report_bytes)],
-            hospital_name="NIMMS Hospital",
+            hospital_name="NIMMS Multi Super Speciality Hospital",
         )
 
         self.assertNotEqual(old_result["dataset_id"], first["dataset_id"])
@@ -796,7 +851,7 @@ class UploadManagementTests(unittest.TestCase):
             html,
         )
         self.assertIn("function offlineDoaRange(rows)", html)
-        self.assertIn("function offlineConsultationMatcher(schemaRows)", html)
+        self.assertIn("function offlineConsultationMatcher()", html)
         self.assertNotIn('/assets/offline-dashboard.js', html)
 
     def test_interactive_export_comparison_options_ignore_outlier_years(self):

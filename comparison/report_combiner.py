@@ -28,6 +28,7 @@ OUTPUT_COLUMNS = [
     "Doctor Name",
     "Dept. Name",
     "Panel Name",
+    "Source Panel Name",
     "Room Category",
     "Settlement Amount Approved",
     "Settlement Amount Received",
@@ -1042,6 +1043,7 @@ def _dashboard_row(
         "Doctor Name": record.get("doctor_name") or "",
         "Dept. Name": record.get("department_name") or "",
         "Panel Name": _panel_category(record.get("panel_name")),
+        "Source Panel Name": record.get("panel_name") or "",
         "Room Category": record.get("room_category") or "",
         "Settlement Amount Approved": (
             record.get("settlement_amount_approved") or 0

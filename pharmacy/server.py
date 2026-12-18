@@ -26,19 +26,28 @@ HOST = "127.0.0.1"
 PORT = 8001
 MAX_UPLOAD_SIZE = 50 * 1024 * 1024
 MAX_MULTIPART_OVERHEAD = 1024 * 1024
-HOSPITALS = ("Surya Hospital", "NIMMS Hospital (Haldoni)", "Vedansh Hospital (Dadri)")
+HOSPITALS = (
+    "Surya Hospital",
+    "NIMMS Multi Super Speciality Hospital (Haldoni)",
+    "Vedansh Hospital (Dadri)",
+    "NIMMS Dadri",
+)
+LEGACY_NIMMS_HOSPITAL = "NIMMS Hospital (Haldoni)"
+PREVIOUS_NIMMS_HOSPITAL = "NIMMS Multi super speciality hospital (Haldoni)"
 HOSPITAL_PHARMACIES = {
     "Surya Hospital": ("IPD", "OPD"),
-    "NIMMS Hospital (Haldoni)": ("Pharmacy",),
+    "NIMMS Multi Super Speciality Hospital (Haldoni)": ("Pharmacy",),
     "Vedansh Hospital (Dadri)": ("Pharmacy",),
+    "NIMMS Dadri": ("Pharmacy",),
 }
 PHARMACIES = tuple(dict.fromkeys(
     pharmacy for pharmacies in HOSPITAL_PHARMACIES.values() for pharmacy in pharmacies
 ))
 LEGACY_HOSPITALS = {
     "Hospital 1": "Surya Hospital",
-    "Hospital 2": "NIMMS Hospital (Haldoni)",
+    "Hospital 2": "NIMMS Multi Super Speciality Hospital (Haldoni)",
     "Hospital 3": "Vedansh Hospital (Dadri)",
+    LEGACY_NIMMS_HOSPITAL: "NIMMS Multi Super Speciality Hospital (Haldoni)",
 }
 SINGLE_PHARMACY_HOSPITALS = HOSPITALS[1:]
 LEGACY_SINGLE_PHARMACY_HOSPITALS = tuple(
@@ -189,6 +198,10 @@ def init_db():
             connection.execute(
                 "ALTER TABLE transactions ADD COLUMN supplier TEXT NOT NULL DEFAULT ''"
             )
+        connection.execute(
+            "UPDATE uploads SET hospital = ? WHERE hospital IN (?, ?)",
+            (HOSPITALS[1], LEGACY_NIMMS_HOSPITAL, PREVIOUS_NIMMS_HOSPITAL),
+        )
     backfill_due_data()
     backfill_supplier_data()
 

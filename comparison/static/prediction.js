@@ -19,8 +19,8 @@
     return node;
   }
 
-  const fullFormat = (kind) => (kind === "currency" ? money : number);
-  const shortFormat = (kind) => (kind === "currency" ? compactMoney : number);
+  const fullFormat = (kind) => (kind === "currency" ? rupeeMoney : number);
+  const shortFormat = (kind) => (kind === "currency" ? moneyAxis : number);
 
   function changeText(pct) {
     if (pct === null || pct === undefined || !Number.isFinite(pct)) return "—";
@@ -220,7 +220,10 @@
     holder.append(heading, list);
   }
 
-  const KPI_KEYS = ["admissions", "discharges", "opd", "revenue", "credit_due"];
+  const KPI_KEYS = [
+    "admissions", "discharges", "opd", "revenue", "ipd_revenue",
+  ];
+  const HIDDEN_CHART_METRICS = new Set(["services", "opd_revenue"]);
   const plural = (unit, count) => (count === 1 ? unit.replace(/s$/, "") : unit);
 
   function renderKpis(data) {
@@ -259,8 +262,17 @@
   function renderChartCards(data) {
     const grid = $("#prediction-charts");
     grid.replaceChildren();
-    data.metrics.forEach((metric) => {
-      const hasTarget = metric.rows.some((row) => Number.isFinite(row.target));
+    const metrics = Array.isArray(data.metrics) ? data.metrics : [];
+    const renderableMetrics = metrics.filter((metric) =>
+      !HIDDEN_CHART_METRICS.has(metric.key)
+      && Array.isArray(metric.rows) && metric.summary);
+    if (!renderableMetrics.length) {
+      grid.append(el("p", "comparison-bars-empty", "No forecast chart data is available."));
+      return;
+    }
+    renderableMetrics.forEach((metric) => {
+      const rows = metric.rows;
+      const hasTarget = rows.some((row) => Number.isFinite(row.target));
       const card = el("article", "panel chart-card");
       const heading = el("div", "chart-heading");
       const title = el("div");
@@ -276,11 +288,26 @@
       canvas.tabIndex = 0;
       canvas.predictionMetric = {
         ...metric,
-        rows: visibleRows(metric.rows, data),
+        rows: visibleRows(rows, data),
         connect: data.connectForecast !== false,
       };
       wrap.append(canvas);
       card.append(heading, wrap);
+      registerChartFullView(canvas, {
+        rows,
+        series: [
+          { label: "Actual", color: COLORS.blue },
+          { label: "Forecast", color: COLORS.orange },
+          ...(hasTarget ? [{ label: "Target", color: "#9fb2bf" }] : []),
+        ],
+        draw(target, allRows) {
+          drawForecastChart(target, {
+            ...metric,
+            rows: allRows,
+            connect: data.connectForecast !== false,
+          });
+        },
+      });
       const footer = el("div", "chart-total");
       const format = fullFormat(metric.kind);
       renderTotalItems(footer, [

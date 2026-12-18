@@ -15,12 +15,17 @@ const MONTH_NAMES = [
   "January", "February", "March", "April", "May", "June",
   "July", "August", "September", "October", "November", "December",
 ];
-const DASHBOARD_HOSPITALS = ["Surya Hospital", "NIMMS Hospital", "Vedansh Hospital"];
+const DASHBOARD_HOSPITALS = [
+  "Surya Hospital",
+  "NIMMS Multi Super Speciality Hospital",
+  "NIMMS Dadri",
+  "Vedansh Hospital",
+];
 const COMPARISON_SERIES_KEYS = ["first", "second", "third"];
 const comparisonSeriesKey = (index) =>
   COMPARISON_SERIES_KEYS[index] || `period${index + 1}`;
 const comparisonSeriesColor = (index) => {
-  const colors = ["#315a78", "#b17a3e", "#168f88"];
+  const colors = ["#315a78", "#b17a3e", "#168f88", "#3b2f5b"];
   return colors[index] || `hsl(${(index * 137.508 + 24) % 360} 54% 34%)`;
 };
 function comparisonChangeColor(firstValue, lastValue, firstIndex, lastIndex) {
@@ -30,6 +35,8 @@ function comparisonChangeColor(firstValue, lastValue, firstIndex, lastIndex) {
 }
 const DASHBOARD_CATEGORY_MAX_ROWS = 15;
 const DASHBOARD_CATEGORY_ROW_HEIGHT = 28;
+const COMPARISON_COMPACT_CATEGORY_LIMIT = 8;
+const COMPARISON_HORIZONTAL_COMPACT_CATEGORY_LIMIT = 5;
 const $ = (selector) => document.querySelector(selector);
 const chartFullViewConfigs = new WeakMap();
 const comparisonFullViewConfigs = new WeakMap();
@@ -43,6 +50,14 @@ const state = {
   dashboardRequestId: 0,
   comparisonMoverMetric: "ipdRevenue",
   comparisonMoverDimension: "departments",
+  comparisonExpandedPanelCategories: new Set(),
+  roomCategoryRequestId: 0,
+  roomCategoryRequestKey: null,
+  sectionRefreshNeeded: {
+    overview: true,
+    "room-category": true,
+    comparison: true,
+  },
   comparisonView: "numbers",
   comparisonLoading: false,
   comparisonOptionsRequestId: 0,
@@ -81,40 +96,103 @@ function setOverviewChartsVisible(visible) {
   });
 }
 
-function money(value) {
-  const amountInCrores = Number(value || 0) / 10000000;
-  return `₹${amountInCrores.toLocaleString("en-IN", {
-    minimumFractionDigits: 7,
-    maximumFractionDigits: 7,
-  })} Cr`;
+const rupeeFormatter = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 0,
+});
+const croreFormatter = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 2,
+});
+const comparisonLakhFormatter = new Intl.NumberFormat("en-IN", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+const comparisonExactCurrencyFormatter = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 2,
+});
+const comparisonExactNumberFormatter = new Intl.NumberFormat("en-IN", {
+  maximumFractionDigits: 2,
+});
+
+function actualRupeeMoney(value) {
+  const amount = Number(value);
+  return Number.isFinite(amount) ? rupeeFormatter.format(amount) : "—";
 }
 
-function fullCrores(value) {
-  const amountInCrores = Number(value || 0) / 10000000;
-  return `₹${amountInCrores.toLocaleString("en-IN", {
-    minimumFractionDigits: 7,
-    maximumFractionDigits: 7,
-  })}`;
+function rupeeMoney(value) {
+  const amount = Number(value || 0);
+  if (Math.abs(amount) >= 100000) {
+    return `${croreFormatter.format(amount / 10000000)} Cr`;
+  }
+  return rupeeFormatter.format(amount);
+}
+
+function comparisonDisplayMoney(value) {
+  const amount = Number(value || 0);
+  return `₹${comparisonLakhFormatter.format(amount / 100000)} L`;
 }
 
 function compactMoney(value) {
-  return money(value);
+  return comparisonDisplayMoney(value);
 }
 
 function moneyAxis(value) {
-  const amountInCrores = Number(value || 0) / 10000000;
-  return `₹${amountInCrores.toLocaleString("en-IN", {
-    minimumFractionDigits: 7,
-    maximumFractionDigits: 7,
-  })} Cr`;
+  return rupeeMoney(value);
 }
 
 function targetMoney(value) {
-  return money(value);
+  return rupeeMoney(value);
 }
 
 function number(value) {
   return Number(value || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 });
+}
+
+function comparisonExactValue(value, kind) {
+  const amount = Number(value);
+  if (!Number.isFinite(amount)) return "—";
+  if (kind === "currency" || kind === "fullCrores") {
+    return comparisonExactCurrencyFormatter.format(amount);
+  }
+  const exactNumber = comparisonExactNumberFormatter.format(amount);
+  if (kind === "percent") return `${exactNumber}%`;
+  if (kind === "days") return `${exactNumber} days`;
+  return exactNumber;
+}
+
+function comparisonExactChange(value, kind) {
+  const amount = Number(value) || 0;
+  const sign = amount > 0 ? "+" : amount < 0 ? "−" : "";
+  return `${sign}${comparisonExactValue(Math.abs(amount), kind)}`;
+}
+
+function attachComparisonValueTip(element, label, value, kind, formatter = comparisonExactValue) {
+  const exactValue = formatter(value, kind);
+  element.classList.add("comparison-exact-value");
+  element.dataset.comparisonTip = JSON.stringify({
+    title: label,
+    lines: [{ label: "Exact value", value: exactValue }],
+  });
+  element.tabIndex = 0;
+  element.setAttribute("aria-label", `${label}: ${exactValue}`);
+}
+
+function attachComparisonDetailsTip(element, title, lines) {
+  element.classList.add("comparison-exact-value");
+  element.dataset.comparisonTip = JSON.stringify({ title, lines });
+  element.tabIndex = 0;
+  element.setAttribute(
+    "aria-label",
+    `${title}: ${lines.map((line) => `${line.label}, ${line.value}`).join("; ")}`,
+  );
 }
 
 function dateText(value) {
@@ -370,20 +448,31 @@ function setView(name) {
   $("#room-category-view").classList.toggle("is-hidden", name !== "room-category");
   $("#comparison-view").classList.toggle("is-hidden", name !== "comparison");
   updateHeaderDateRange();
-  if (name === "overview" && $("#hospital-select").value !== "All Hospitals") {
+  if (name === "overview" && state.sectionRefreshNeeded.overview) {
+    void loadDashboard();
+  } else if (name === "overview" && $("#hospital-select").value !== "All Hospitals") {
     scheduleCharts();
   }
-  if (name === "room-category") loadRoomCategoryDashboard();
-  if (name === "comparison" && state.comparisonData && !state.comparisonData.isZeroState) {
+  if (name === "room-category" && state.sectionRefreshNeeded["room-category"]) {
+    void loadRoomCategoryDashboard();
+  }
+  if (name === "comparison" && state.comparisonData
+    && !state.comparisonData.isZeroState
+    && !state.sectionRefreshNeeded.comparison) {
     scheduleComparisonChart();
   }
-  if (name === "comparison"
-    && (!state.comparisonData || state.comparisonData.isZeroState)
-    && !state.comparisonLoading) {
-    loadComparison();
-  }
   if (name === "comparison" && !state.comparisonOptionsLoaded) {
-    loadComparisonOptions();
+    void loadComparisonOptions().then(() => {
+      if (state.comparisonOptionsLoaded
+        && state.sectionRefreshNeeded.comparison
+        && !state.comparisonLoading) {
+        return loadComparison();
+      }
+      return undefined;
+    });
+  } else if (name === "comparison" && state.sectionRefreshNeeded.comparison
+    && !state.comparisonLoading) {
+    void loadComparison();
   }
 }
 
@@ -466,7 +555,10 @@ async function downloadInteractiveHtml() {
 
 async function initialize() {
   try {
-    const options = await request("/api/options");
+    const [options, initialDashboard] = await Promise.all([
+      request("/api/options?includeComparison=false"),
+      request("/api/dashboard?hospital=All%20Hospitals"),
+    ]);
     state.options = options;
     startDevelopmentReload();
     $("#upload-management").open = false;
@@ -474,10 +566,10 @@ async function initialize() {
       selected: "All Hospitals",
     });
     addOptions($("#upload-hospital-select"), DASHBOARD_HOSPITALS, {
-      selected: "NIMMS Hospital",
+      selected: "NIMMS Multi Super Speciality Hospital",
     });
-    addOptions($("#scraper-hospital-select"), ["NIMMS Hospital", "Surya Hospital"], {
-      selected: "NIMMS Hospital",
+    addOptions($("#scraper-hospital-select"), ["NIMMS Multi Super Speciality Hospital", "Surya Hospital"], {
+      selected: "NIMMS Multi Super Speciality Hospital",
     });
     addOptions($("#comparison-hospital"), ["All Hospitals", ...DASHBOARD_HOSPITALS], {
       selected: "All Hospitals",
@@ -488,9 +580,7 @@ async function initialize() {
     state.comparisonOptionsLoaded = Array.isArray(options.comparison?.years);
     createComparisonFields();
     bindEvents();
-    const initialLoads = [loadUploads()];
-    if (options.datasets.length) initialLoads.push(loadDashboard());
-    await Promise.all(initialLoads);
+    if (options.datasets.length) await loadDashboard(initialDashboard);
     if (!options.datasets.length) renderNoData();
   } catch (error) {
     toast(error.message, true);
@@ -499,6 +589,8 @@ async function initialize() {
 
 function bindEvents() {
   $("#hospital-select").addEventListener("change", async () => {
+    state.sectionRefreshNeeded.overview = true;
+    state.sectionRefreshNeeded["room-category"] = true;
     setOverviewChartsVisible($("#hospital-select").value !== "All Hospitals");
     resetRangeStates();
     $("#range-type").value = "Full Range";
@@ -506,14 +598,19 @@ function bindEvents() {
     if ($("#hospital-select").value !== "All Hospitals") {
       $("#upload-hospital-select").value = $("#hospital-select").value;
     }
-    await loadUploads();
-    await loadDashboard();
+    if ($("#upload-management").open) await loadUploads();
+    const activeView = document.querySelector(".view-tab.is-active")?.dataset.view;
+    if (activeView === "room-category") {
+      await loadRoomCategoryDashboard();
+    } else if (activeView === "overview") {
+      await loadDashboard();
+    }
   });
   $("#upload-hospital-select").addEventListener("change", loadUploads);
   $("#scraper-hospital-select").addEventListener("change", loadScraperStatus);
   $("#upload-management").addEventListener("toggle", () => {
     if ($("#upload-management").open) {
-      loadScraperStatus();
+      void Promise.all([loadUploads(), loadScraperStatus()]);
     }
   });
   document.addEventListener("click", (event) => {
@@ -556,13 +653,18 @@ function bindEvents() {
     button.addEventListener("click", () => setView(button.dataset.view));
   });
   $("#comparison-mode").addEventListener("change", () => {
+    state.sectionRefreshNeeded.comparison = true;
     createComparisonFields();
     renderComparison(zeroComparisonData());
   });
   $("#comparison-hospital").addEventListener("change", async () => {
+    state.sectionRefreshNeeded.comparison = true;
     syncComparisonModeChoices();
     renderComparison(zeroComparisonData());
     await loadComparisonOptions(true, $("#comparison-hospital").value);
+  });
+  $("#comparison-dynamic-fields").addEventListener("change", () => {
+    state.sectionRefreshNeeded.comparison = true;
   });
   $("#apply-comparison").addEventListener("click", loadComparison);
   $("#comparison-view-mode").addEventListener("change", (event) => {
@@ -579,15 +681,13 @@ function bindEvents() {
       if (state.comparisonData) renderComparisonMovers(state.comparisonData);
       return;
     }
-    const category = event.target.closest("[data-comparison-category]");
-    if (category) showComparisonChartValues(category);
   });
   $("#comparison-content").addEventListener("change", (event) => {
     if (!event.target.matches('input[name="comparison-mover-metric"]')) return;
     state.comparisonMoverMetric = event.target.value;
     if (state.comparisonData) renderComparisonMovers(state.comparisonData);
   });
-  const comparisonTipSelector = "[data-comparison-category], [data-comparison-tip]";
+  const comparisonTipSelector = "[data-comparison-tip]";
   const comparisonTipTarget = (event) => event.target.closest?.(comparisonTipSelector);
   const comparisonContent = $("#comparison-content");
   comparisonContent.addEventListener("mouseover", (event) => {
@@ -626,8 +726,7 @@ function bindEvents() {
   });
   fullViewDialog.addEventListener("click", (event) => {
     const target = comparisonTipTarget(event);
-    if (target?.matches("[data-comparison-category]")) showComparisonChartValues(target);
-    else if (target) showComparisonTipFor(target, event);
+    if (target) showComparisonTipFor(target, event);
   });
   fullViewDialog.addEventListener("keydown", (event) => {
     if ((event.key === "Enter" || event.key === " ") && event.target.matches(comparisonTipSelector)) {
@@ -1119,7 +1218,7 @@ async function uploadReports() {
   }
 }
 
-async function loadDashboard() {
+async function loadDashboard(preloadedData = null) {
   const filters = selectedFilters();
   const rangeView = state.activeRangeView;
   const requestId = state.dashboardRequestId + 1;
@@ -1130,14 +1229,17 @@ async function loadDashboard() {
   }
   $("#apply-range").disabled = true;
   try {
-    const query = new URLSearchParams({ hospital: filters.hospital });
-    if (filters.range?.start && filters.range?.end) {
-      query.set("startDate", filters.range.start);
-      query.set("endDate", filters.range.end);
+    let data = preloadedData;
+    if (!data) {
+      const query = new URLSearchParams({ hospital: filters.hospital });
+      if (filters.range?.start && filters.range?.end) {
+        query.set("startDate", filters.range.start);
+        query.set("endDate", filters.range.end);
+      }
+      filters.month.forEach((month) => query.append("month", month));
+      filters.period.forEach((period) => query.append("period", period));
+      data = await request(`/api/dashboard?${query.toString()}`);
     }
-    filters.month.forEach((month) => query.append("month", month));
-    filters.period.forEach((period) => query.append("period", period));
-    const data = await request(`/api/dashboard?${query.toString()}`);
     if (requestId !== state.dashboardRequestId) return;
     const restoreRange = rangeView === state.activeRangeView
       ? initializeRangeControls(data)
@@ -1146,41 +1248,17 @@ async function loadDashboard() {
     await renderDashboard(data, requestId, filters);
     if (requestId !== state.dashboardRequestId) return;
     if (restoreRange) await loadDashboard();
-    else if (document.querySelector(".view-tab.is-active")?.dataset.view === "room-category") {
-      await loadRoomCategoryDashboard();
+    else {
+      state.sectionRefreshNeeded.overview = false;
+      if (document.querySelector(".view-tab.is-active")?.dataset.view === "room-category") {
+        await loadRoomCategoryDashboard();
+      }
     }
   } catch (error) {
     toast(error.message, true);
   } finally {
     updateRangeControlVisibility();
   }
-}
-
-async function loadHospitalDashboard(hospital, filters) {
-  const query = new URLSearchParams({ hospital });
-  const selectedStart = filters.range?.start;
-  const selectedEnd = filters.range?.end;
-  if (!selectedStart || !selectedEnd) {
-    return request(`/api/dashboard?${query.toString()}`);
-  }
-
-  const fullData = await request(`/api/dashboard?${query.toString()}`);
-  if (!fullData.hasData) return fullData;
-  const hospitalStart = fullData.dateRange?.start;
-  const hospitalEnd = fullData.dateRange?.end;
-  if (!hospitalStart || !hospitalEnd || selectedEnd < hospitalStart || selectedStart > hospitalEnd) {
-    return {
-      ...fullData,
-      recordCount: 0,
-      kpis: Object.fromEntries(
-        Object.keys(fullData.kpis || {}).map((key) => [key, 0]),
-      ),
-    };
-  }
-
-  query.set("startDate", selectedStart > hospitalStart ? selectedStart : hospitalStart);
-  query.set("endDate", selectedEnd < hospitalEnd ? selectedEnd : hospitalEnd);
-  return request(`/api/dashboard?${query.toString()}`);
 }
 
 async function loadRoomCategoryDashboard() {
@@ -1190,10 +1268,16 @@ async function loadRoomCategoryDashboard() {
     query.set("startDate", filters.range.start);
     query.set("endDate", filters.range.end);
   }
+  const requestKey = query.toString();
+  if (state.roomCategoryRequestKey === requestKey) return;
+  const requestId = state.roomCategoryRequestId + 1;
+  state.roomCategoryRequestId = requestId;
+  state.roomCategoryRequestKey = requestKey;
   const message = $("#room-category-message");
   message.hidden = true;
   try {
     const data = await request(`/api/room-category-dashboard?${query.toString()}`);
+    if (requestId !== state.roomCategoryRequestId) return;
     if (data.kpis && data.bedCapacity == null) {
       const occupancy = Number(data.kpis.occupancy);
       const bedDays = Number(data.kpis.bedDays);
@@ -1207,12 +1291,18 @@ async function loadRoomCategoryDashboard() {
         : null;
     }
     renderRoomCategoryDashboard(data);
+    state.sectionRefreshNeeded["room-category"] = false;
   } catch (error) {
+    if (requestId !== state.roomCategoryRequestId) return;
     message.textContent = error.message;
     message.hidden = false;
     $("#room-category-hospital-summary").replaceChildren();
     $("#room-category-kpis").replaceChildren();
     toast(error.message, true);
+  } finally {
+    if (requestId === state.roomCategoryRequestId) {
+      state.roomCategoryRequestKey = null;
+    }
   }
 }
 
@@ -1223,6 +1313,9 @@ function renderRoomCategoryDashboard(data) {
   summary.replaceChildren();
   grid.replaceChildren();
   if (data.kpis) {
+    const heading = document.createElement("h2");
+    heading.className = "hospital-kpi-heading";
+    heading.textContent = "Room Category Overview";
     const cards = document.createElement("div");
     cards.className = "kpi-grid room-category-hospital-kpi-grid";
     const occupancy = data.kpis.occupancy;
@@ -1236,9 +1329,9 @@ function renderRoomCategoryDashboard(data) {
     const revenue = Number(data.kpis.revenue || 0);
     const summaryItems = [
       ["Total patients", number(patients)],
-      ["Total revenue", money(revenue)],
-      ["Average revenue per patient", money(patients > 0 ? revenue / patients : 0)],
-      ["Per-day patient charge", money(data.kpis.revenuePerBedDay)],
+      ["Total revenue", rupeeMoney(revenue)],
+      ["Average revenue per patient", rupeeMoney(patients > 0 ? revenue / patients : 0)],
+      ["Per-day patient charge", rupeeMoney(data.kpis.revenuePerBedDay)],
       [
         "Average length of stay",
         `${averageLengthOfStay.toLocaleString("en-IN", {
@@ -1256,10 +1349,18 @@ function renderRoomCategoryDashboard(data) {
     const summaryColors = [
       COLORS.blue, COLORS.green, "#7656a5", COLORS.orange, COLORS.teal, COLORS.red,
     ];
+    const summaryMoneyValues = {
+      "Total revenue": revenue,
+      "Average revenue per patient": patients > 0 ? revenue / patients : 0,
+      "Per-day patient charge": data.kpis.revenuePerBedDay,
+    };
     summaryItems.forEach(([label, value, supportingText], index) => {
       const card = document.createElement("article");
       card.className = "kpi-card room-category-summary-kpi";
       card.style.setProperty("--accent", summaryColors[index % summaryColors.length]);
+      if (Object.prototype.hasOwnProperty.call(summaryMoneyValues, label)) {
+        card.title = `${label}: ${actualRupeeMoney(summaryMoneyValues[label])}`;
+      }
       const title = document.createElement("span");
       title.className = "kpi-label";
       title.textContent = label;
@@ -1275,7 +1376,7 @@ function renderRoomCategoryDashboard(data) {
       }
       cards.append(card);
     });
-    summary.append(cards);
+    summary.append(heading, cards);
   }
 
   if (!data.hasData) {
@@ -1342,9 +1443,9 @@ function renderRoomCategoryDashboard(data) {
         : `Total beds: ${number(category.bedCapacity)}`;
     const items = [
       ["Total patients", number(category.patients)],
-      ["Total revenue", money(category.totalRevenue)],
-      ["Average revenue per patient", money(category.averageRevenuePerPatient)],
-      ["Per-day patient charge", money(category.perDayPatientCharge)],
+      ["Total revenue", rupeeMoney(category.totalRevenue)],
+      ["Average revenue per patient", rupeeMoney(category.averageRevenuePerPatient)],
+      ["Per-day patient charge", rupeeMoney(category.perDayPatientCharge)],
       ["Average length of stay", `${averageLengthOfStay.toLocaleString("en-IN", {
         minimumFractionDigits: 1, maximumFractionDigits: 1,
       })} days`],
@@ -1355,11 +1456,19 @@ function renderRoomCategoryDashboard(data) {
         bedAllocationText,
       ],
     ];
+    const categoryMoneyValues = {
+      "Total revenue": category.totalRevenue,
+      "Average revenue per patient": category.averageRevenuePerPatient,
+      "Per-day patient charge": category.perDayPatientCharge,
+    };
     items.forEach(([label, value, description, supportingText]) => {
       const card = document.createElement("article");
       card.className = "kpi-card";
       card.style.setProperty("--accent", categoryColor);
       if (description) card.title = description;
+      if (Object.prototype.hasOwnProperty.call(categoryMoneyValues, label)) {
+        card.title = `${label}: ${actualRupeeMoney(categoryMoneyValues[label])}`;
+      }
       const title = document.createElement("span");
       title.className = "kpi-label";
       title.textContent = label;
@@ -1402,27 +1511,57 @@ async function renderDashboard(data, requestId, filters = selectedFilters()) {
   const selectedHospital = $("#hospital-select").value;
   const isAllHospitals = selectedHospital === "All Hospitals";
   setOverviewChartsVisible(!isAllHospitals);
-  const hospitalData = isAllHospitals
-    ? await Promise.all(dashboardHospitalNames().map(
-      (hospital) => loadHospitalDashboard(hospital, filters),
-    ))
-    : [data];
-  if (requestId !== state.dashboardRequestId) return;
-
   const sections = $("#hospital-kpi-sections");
   sections.replaceChildren();
-  hospitalData.filter((hospital) => hospital.hasData).forEach((hospital) => {
+  const appendKpiSection = (name, kpis) => {
     const section = document.createElement("section");
     section.className = "hospital-kpi-section";
     const heading = document.createElement("h2");
     heading.className = "hospital-kpi-heading";
-    heading.textContent = hospital.dataset?.hospital_name || selectedHospital;
+    heading.textContent = name;
     const grid = document.createElement("div");
     grid.className = "kpi-grid";
-    renderKpis(hospital.kpis, grid);
+    renderKpis(kpis, grid);
     section.append(heading, grid);
     sections.append(section);
-  });
+  };
+  if (isAllHospitals) {
+    appendKpiSection("All Hospitals Combined", data.kpis);
+    const loading = document.createElement("p");
+    loading.className = "hospital-kpi-loading";
+    loading.textContent = "Loading individual hospital summaries…";
+    sections.append(loading);
+    const query = new URLSearchParams({ hospital: selectedHospital });
+    if (filters.range?.start && filters.range?.end) {
+      query.set("startDate", filters.range.start);
+      query.set("endDate", filters.range.end);
+    }
+    filters.month.forEach((month) => query.append("month", month));
+    filters.period.forEach((period) => query.append("period", period));
+    void request(`/api/dashboard/hospital-kpis?${query.toString()}`)
+      .then((response) => {
+        if (requestId !== state.dashboardRequestId) return;
+        loading.remove();
+        (response.hospitalKpis || [])
+          .filter((hospital) => hospital.hasData)
+          .forEach((hospital) => {
+            appendKpiSection(
+              hospital.dataset?.hospital_name || selectedHospital,
+              hospital.kpis,
+            );
+          });
+      })
+      .catch((error) => {
+        if (requestId !== state.dashboardRequestId) return;
+        loading.textContent = `Hospital summaries unavailable: ${error.message}`;
+        toast(error.message, true);
+      });
+  } else {
+    appendKpiSection(
+      data.dataset?.hospital_name || selectedHospital,
+      data.kpis,
+    );
+  }
 
   if (!isAllHospitals) {
     const yearly = data.charts.granularity === "yearly";
@@ -1444,16 +1583,14 @@ function renderKpis(kpis = {}, grid = $("#hospital-kpi-sections")) {
       ? value.toLocaleString("en-IN", options)
       : "—";
   const showMoney = (value) =>
-    typeof value === "number" && Number.isFinite(value) ? money(value) : "—";
-  const showFullMoney = (value) =>
-    typeof value === "number" && Number.isFinite(value) ? `${fullCrores(value)} Cr` : "—";
+    typeof value === "number" && Number.isFinite(value) ? rupeeMoney(value) : "—";
   const exactNumber = (value) =>
     typeof value === "number" && Number.isFinite(value)
-      ? value.toLocaleString("en-IN", { maximumFractionDigits: 8 })
+      ? value.toLocaleString("en-IN", { maximumFractionDigits: 2 })
       : "—";
   const exactMoney = (value) =>
     typeof value === "number" && Number.isFinite(value)
-      ? money(value)
+      ? actualRupeeMoney(value)
       : "—";
   const descriptors = [
     ["Admissions", showNumber(kpis.admissions, { maximumFractionDigits: 0 }), COLORS.teal, kpis.admissions],
@@ -1466,7 +1603,7 @@ function renderKpis(kpis = {}, grid = $("#hospital-kpi-sections")) {
     ["Credit due", showMoney(kpis.credit_due), COLORS.teal, kpis.credit_due, "currency"],
     ["Average length of stay", `${showNumber(kpis.alos, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${typeof kpis.alos === "number" && Number.isFinite(kpis.alos) ? " days" : ""}`, COLORS.teal, kpis.alos],
     ["ARPP", showMoney(kpis.arpp), COLORS.teal, kpis.arpp, "currency"],
-    ["Per day per patient charge", showFullMoney(kpis.per_day_patient_charge), COLORS.teal, kpis.per_day_patient_charge, "fullCrores"],
+    ["Per day per patient charge", showMoney(kpis.per_day_patient_charge), COLORS.teal, kpis.per_day_patient_charge, "currency"],
     ["Occupancy", `${showNumber(kpis.occupancy, { minimumFractionDigits: 1, maximumFractionDigits: 1 })}${typeof kpis.occupancy === "number" && Number.isFinite(kpis.occupancy) ? "%" : ""}`, COLORS.teal, kpis.occupancy, "percent"],
   ];
   grid.replaceChildren();
@@ -1475,9 +1612,7 @@ function renderKpis(kpis = {}, grid = $("#hospital-kpi-sections")) {
     card.className = "kpi-card";
     card.style.setProperty("--accent", accent);
     card.title = `Actual value: ${
-      kind === "fullCrores" ? `${fullCrores(actual)} Cr`
-        : kind === "currency" ? exactMoney(actual)
-          : exactNumber(actual)
+      kind === "currency" ? exactMoney(actual) : exactNumber(actual)
     }`;
     const title = document.createElement("span");
     title.className = "kpi-label";
@@ -1500,7 +1635,7 @@ function insightLeader(rows, labelKey, valueKey, total) {
     .sort((left, right) => Number(right[valueKey]) - Number(left[valueKey]))[0];
   if (!leader) return "—";
   const value = Number(leader[valueKey]);
-  return `${leader[labelKey] || leader.label || "Unknown"} · ${compactMoney(value)}`
+  return `${leader[labelKey] || leader.label || "Unknown"} · ${rupeeMoney(value)}`
     + ` (${insightShare(value, total)} of IPD revenue)`;
 }
 
@@ -1523,7 +1658,7 @@ function legacyInsightItems(insights, charts, kpis) {
     {
       icon: "🏠",
       label: "Best earning day",
-      value: trend ? `${trend.label} · ${compactMoney(trend.value)}` : "—",
+      value: trend ? `${trend.label} · ${rupeeMoney(trend.value)}` : "—",
     },
     {
       icon: "📀",
@@ -1546,18 +1681,18 @@ function legacyInsightItems(insights, charts, kpis) {
       icon: "🏷️",
       label: "Top paying panel",
       value: topPanel
-        ? `${topPanel.Panel || "Unknown"} · ${compactMoney(topPanel["IPD Revenue"])}`
+        ? `${topPanel.Panel || "Unknown"} · ${rupeeMoney(topPanel["IPD Revenue"])}`
           + ` (${insightShare(Number(topPanel["IPD Revenue"]), ipdRevenue)} of IPD revenue)`
         : insights.panel || "—",
     },
     {
       icon: "💳",
       label: "Credit due pending",
-      value: `${money(pending)}${panelBilling ? ` (${insightShare(pending, panelBilling)} of IPD billing)` : ""}`,
+      value: `${rupeeMoney(pending)}${panelBilling ? ` (${insightShare(pending, panelBilling)} of IPD billing)` : ""}`,
     },
-    { icon: "🧾", label: "OPD, emergency & daycare gross amount", value: money(kpis.opd_gross_amount) },
-    { icon: "✅", label: "OPD, emergency & daycare final amount", value: money(opdRevenue) },
-    { icon: "🏷️", label: "OPD, emergency & daycare discount / concession", value: money(kpis.opd_discount) },
+    { icon: "🧾", label: "OPD, emergency & daycare gross amount", value: rupeeMoney(kpis.opd_gross_amount) },
+    { icon: "✅", label: "OPD, emergency & daycare final amount", value: rupeeMoney(opdRevenue) },
+    { icon: "🏷️", label: "OPD, emergency & daycare discount / concession", value: rupeeMoney(kpis.opd_discount) },
   ];
 }
 
@@ -1620,7 +1755,8 @@ function drawDashboardCharts(charts) {
       canvas: $("#ipd-department-chart"),
       rows: charts.ipdRevenueDepartments || [],
       options: {
-        color: COLORS.teal, horizontal: true, formatter: compactMoney,
+        color: COLORS.teal, horizontal: true, formatter: rupeeMoney,
+        actualFormatter: actualRupeeMoney,
         total: totals.ipdRevenueDepartments,
       },
     },
@@ -1628,7 +1764,8 @@ function drawDashboardCharts(charts) {
       canvas: $("#ipd-doctor-chart"),
       rows: charts.ipdRevenueDoctors || [],
       options: {
-        color: COLORS.teal, horizontal: true, formatter: compactMoney,
+        color: COLORS.teal, horizontal: true, formatter: rupeeMoney,
+        actualFormatter: actualRupeeMoney,
         total: totals.ipdRevenueDoctors,
       },
     },
@@ -1674,7 +1811,8 @@ function drawDashboardCharts(charts) {
     $(selector).style.height = "";
   });
   drawBars($("#revenue-chart"), charts.revenueTrend, {
-    color: COLORS.teal, formatter: compactMoney, mode: "line",
+    color: COLORS.teal, formatter: rupeeMoney, actualFormatter: actualRupeeMoney,
+    mode: "line",
     axisFormatter: moneyAxis,
     showValueLabels: false,
     showValueLabelsInFullView: true,
@@ -1747,7 +1885,7 @@ function pieFullViewDescription(rows, selectedRow, formatter, description = "") 
     : "displayed values";
   const descriptionText = description ? ` ${description}` : "";
   if (!selectedRow) {
-    return `Showing ${rows.length} pie slices. Percentages use ${percentageBasis}.`
+    return `Showing ${rows.length} doughnut slices. Percentages use ${percentageBasis}.`
       + `${descriptionText} Click a slice to view its value and details.`;
   }
   const share = total > 0 ? selectedValue / total : 0;
@@ -1761,7 +1899,7 @@ function pieFullViewDescription(rows, selectedRow, formatter, description = "") 
 }
 
 function renderPieFullViewDetails(
-  container, rows, selectedRow, formatter, description = "",
+  container, rows, selectedRow, formatter, description = "", actualFormatter,
 ) {
   container.replaceChildren();
   if (!selectedRow) {
@@ -1775,6 +1913,9 @@ function renderPieFullViewDetails(
   summary.textContent = pieFullViewDescription(
     rows, selectedRow, formatter, description,
   );
+  if (actualFormatter) {
+    summary.title = `${selectedRow.label}: ${actualFormatter(selectedRow.value)}`;
+  }
   container.append(summary);
 
   const breakdown = selectedRow.breakdown?.length
@@ -1794,6 +1935,9 @@ function renderPieFullViewDetails(
     const value = document.createElement("span");
     value.className = "pie-chart-category-value";
     value.textContent = (row.formatter || formatter)(row.value);
+    if (row.actualFormatter || actualFormatter) {
+      value.title = (row.actualFormatter || actualFormatter)(row.value);
+    }
     entry.append(label, value);
     if (!selectedRow.breakdown?.length) {
       const share = document.createElement("span");
@@ -1813,7 +1957,9 @@ function pieFullViewRowColor(row, index, rows) {
   return chartCategoryColor(row.details?.length ? rows.length : index);
 }
 
-function renderPieFullViewLegend(container, rows, selectedRow, formatter, onSelect) {
+function renderPieFullViewLegend(
+  container, rows, selectedRow, formatter, onSelect, actualFormatter,
+) {
   container.replaceChildren();
   rows.forEach((row, index) => {
     if (pieRowValue(row) <= 0) return;
@@ -1831,6 +1977,7 @@ function renderPieFullViewLegend(container, rows, selectedRow, formatter, onSele
     const value = document.createElement("span");
     value.className = "pie-chart-full-view-legend-value";
     value.textContent = formatter(row.value);
+    if (actualFormatter) value.title = actualFormatter(row.value);
     item.append(swatch, label, value);
     container.append(item);
   });
@@ -1841,6 +1988,7 @@ function drawPieChart(canvas, rows, options = {}) {
     ? options.fullViewRows
     : Array.isArray(rows) ? rows : [];
   const formatter = options.formatter || number;
+  const actualFormatter = options.actualFormatter;
   const inFullView = Boolean(canvas.closest("#chart-full-view-dialog"));
   const indexByRow = new Map(fullRows.map((row, index) => [row, index]));
   const percentageBasis = options.percentageBasis || (
@@ -1856,12 +2004,14 @@ function drawPieChart(canvas, rows, options = {}) {
       type: "pie",
       rows: fullRows,
       formatter,
+      actualFormatter,
       description: options.description || "",
       totalItems: options.totalItems || [],
       draw(target, allRows, selectedRow, onSliceSelect) {
         drawPieChart(target, allRows, {
           ...options,
           fullViewRows: allRows,
+          actualFormatter,
           selectedRow,
           onSliceSelect,
         });
@@ -1879,12 +2029,16 @@ function drawPieChart(canvas, rows, options = {}) {
     canvas.onclick = null;
     canvas.onkeydown = null;
     canvas.style.cursor = "";
-    canvas.setAttribute("aria-label", "Pie chart has no data to display.");
+    canvas.setAttribute(
+      "aria-label",
+      `${inFullView ? "Doughnut" : "Pie"} chart has no data to display.`,
+    );
     if (!inFullView) {
       renderChartTotal(
         canvas.parentElement,
         options.totalItems || chartTotalItems(
           sourceRows, options.total, formatter, options.showAverage,
+          actualFormatter,
         ),
       );
     }
@@ -1894,6 +2048,7 @@ function drawPieChart(canvas, rows, options = {}) {
   const centerX = width / 2;
   const centerY = height / 2;
   const radius = Math.max(10, Math.min(width, height) * (inFullView ? 0.44 : 0.46));
+  const innerRadius = inFullView ? radius * 0.58 : 0;
   const hitboxes = [];
   let startAngle = -Math.PI / 2;
   sourceRows.forEach((row, index) => {
@@ -1904,11 +2059,13 @@ function drawPieChart(canvas, rows, options = {}) {
     const endAngle = startAngle + sweep;
     const selected = row === options.selectedRow;
     ctx.beginPath();
-    ctx.moveTo(centerX, centerY);
-    ctx.arc(
-      centerX, centerY, radius,
-      startAngle, endAngle,
-    );
+    if (inFullView) {
+      ctx.arc(centerX, centerY, radius, startAngle, endAngle);
+      ctx.arc(centerX, centerY, innerRadius, endAngle, startAngle, true);
+    } else {
+      ctx.moveTo(centerX, centerY);
+      ctx.arc(centerX, centerY, radius, startAngle, endAngle);
+    }
     ctx.closePath();
     ctx.fillStyle = colorForRow(row, index);
     ctx.fill();
@@ -1923,13 +2080,16 @@ function drawPieChart(canvas, rows, options = {}) {
       label: row.label || "Unknown",
       value: Number(row.value || 0),
       formatter,
+      actualFormatter,
       percentage: value / total * 100,
       percentageBasis,
       row,
       contains(x, y) {
         const dx = x - centerX;
         const dy = y - centerY;
-        if (dx * dx + dy * dy > radius * radius) return false;
+        const distanceSquared = dx * dx + dy * dy;
+        if (distanceSquared > radius * radius ||
+          (innerRadius > 0 && distanceSquared < innerRadius * innerRadius)) return false;
         const angle = (Math.atan2(dy, dx) + Math.PI * 2) % (Math.PI * 2);
         const normalizedStart = (sliceStartAngle + Math.PI * 2) % (Math.PI * 2);
         return (angle - normalizedStart + Math.PI * 2) % (Math.PI * 2)
@@ -1938,12 +2098,29 @@ function drawPieChart(canvas, rows, options = {}) {
     });
     startAngle = endAngle;
   });
+  if (inFullView) {
+    const innerDiameter = innerRadius * 2;
+    const labelSize = Math.max(11, Math.min(14, innerRadius * 0.22));
+    const valueSize = Math.max(12, Math.min(18, innerRadius * 0.31));
+    ctx.beginPath();
+    ctx.arc(centerX, centerY, innerRadius, 0, Math.PI * 2);
+    ctx.fillStyle = "#fff";
+    ctx.fill();
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = COLORS.muted;
+    ctx.font = `600 ${labelSize}px Segoe UI, Arial`;
+    ctx.fillText("Total", centerX, centerY - labelSize * 0.72, innerDiameter * 0.88);
+    ctx.fillStyle = COLORS.navy;
+    ctx.font = `bold ${valueSize}px Segoe UI, Arial`;
+    ctx.fillText(formatter(total), centerX, centerY + labelSize * 0.68, innerDiameter * 0.88);
+  }
   attachChartTooltip(canvas, hitboxes);
   canvas.tabIndex = 0;
   canvas.style.cursor = "pointer";
   canvas.setAttribute(
     "aria-label",
-    `Pie chart with ${sourceRows.length} categories. Click a slice for full details.`,
+    `${inFullView ? "Doughnut" : "Pie"} chart with ${sourceRows.length} categories. Click a slice for full details.`,
   );
   canvas.onclick = (event) => {
     const rect = canvas.getBoundingClientRect();
@@ -1970,6 +2147,7 @@ function drawPieChart(canvas, rows, options = {}) {
       canvas.parentElement,
       options.totalItems || chartTotalItems(
         sourceRows, options.total, formatter, options.showAverage,
+        actualFormatter,
       ),
     );
   }
@@ -1978,16 +2156,19 @@ function drawPieChart(canvas, rows, options = {}) {
 function registerPieChartFullView(canvas, rows, options = {}) {
   const formatter = options.formatter || number;
   const totalItems = options.totalItems || [];
+  const actualFormatter = options.actualFormatter;
   registerChartFullView(canvas, {
     type: "pie",
     rows,
     formatter,
+    actualFormatter,
     totalItems,
     description: options.description || "",
     draw(target, fullRows, selectedRow, onSliceSelect) {
       drawPieChart(target, fullRows, {
         fullViewRows: fullRows,
         formatter,
+        actualFormatter,
         totalItems,
         description: options.description || "",
         percentageBasis: options.percentageBasis,
@@ -2015,12 +2196,18 @@ function drawTargetProgress(totals = {}) {
     : 0;
 
   $("#target-progress-target").textContent = targetMoney(target);
+  $("#target-progress-target").title = `Actual target: ${actualRupeeMoney(target)}`;
   $("#target-progress-monthly").textContent =
     `Monthly target: ${targetMoney(monthlyTarget)}`;
-  $("#target-progress-actual").textContent = compactMoney(actual);
+  $("#target-progress-monthly").title =
+    `Actual monthly target: ${actualRupeeMoney(monthlyTarget)}`;
+  $("#target-progress-actual").textContent = rupeeMoney(actual);
+  $("#target-progress-actual").title = `Actual value: ${actualRupeeMoney(actual)}`;
   $("#target-progress-balance-label").textContent =
     overachieved ? "Extra achieved" : "Remaining target";
-  $("#target-progress-remaining").textContent = compactMoney(balance);
+  $("#target-progress-remaining").textContent = rupeeMoney(balance);
+  $("#target-progress-remaining").title =
+    `Actual value: ${actualRupeeMoney(balance)}`;
   ring.classList.toggle("is-overachieved", overachieved);
   balanceStat.classList.toggle("is-overachieved", overachieved);
   $("#target-progress-value").textContent = `${achievement.toFixed(1)}%`;
@@ -2053,9 +2240,18 @@ function drawPanelPerformanceChart(panels) {
     pending: result.pending + row.pending,
   }), { revenue: 0, collection: 0, pending: 0 });
   drawGroupedBars($("#panel-performance-chart"), rows, [
-    { key: "revenue", label: "Revenue", color: COLORS.teal, formatter: compactMoney },
-    { key: "collection", label: "Collection", color: COLORS.blue, formatter: compactMoney },
-    { key: "pending", label: "Pending", color: COLORS.orange, formatter: compactMoney },
+    {
+      key: "revenue", label: "Revenue", color: COLORS.teal, formatter: rupeeMoney,
+      actualFormatter: actualRupeeMoney,
+    },
+    {
+      key: "collection", label: "Settled", color: COLORS.blue, formatter: rupeeMoney,
+      actualFormatter: actualRupeeMoney,
+    },
+    {
+      key: "pending", label: "Pending", color: COLORS.orange, formatter: rupeeMoney,
+      actualFormatter: actualRupeeMoney,
+    },
   ], totals, {
     showPercent: false,
     showValueLabels: false,
@@ -2064,7 +2260,8 @@ function drawPanelPerformanceChart(panels) {
     totalLabel: "Total",
     pieValueKey: "revenue",
     piePercentageBasis: "of total revenue",
-    pieDescription: "Slice size is based on revenue. Cash collection is Service Final Amount minus Cash Due; other panels use Settlement Amount Received. Click a panel to see revenue, collection, and pending.",
+    actualFormatter: actualRupeeMoney,
+    pieDescription: "Slice size is based on revenue. Cash settled is Service Final Amount minus Cash Due; other panels use Settlement Amount Received. Click a panel to see revenue, settled, and pending.",
   });
 }
 
@@ -2089,6 +2286,9 @@ function renderTotalItems(footer, items) {
     const total = document.createElement("span");
     total.className = `chart-total-item${item.compact ? " is-compact-average" : ""}`;
     if (item.title) total.title = item.title;
+    else if (item.actualFormatter && item.value != null) {
+      total.title = `${item.label}: ${item.actualFormatter(item.value)}`;
+    }
     const label = document.createElement("span");
     label.textContent = item.label;
     total.append(label);
@@ -2099,7 +2299,9 @@ function renderTotalItems(footer, items) {
         const seriesValue = document.createElement("span");
         seriesValue.className = "chart-total-series-value";
         seriesValue.style.color = entry.color;
-        seriesValue.title = entry.label;
+        seriesValue.title = entry.actualFormatter && entry.value != null
+          ? `${entry.label}: ${entry.actualFormatter(entry.value)}`
+          : entry.label;
         if (!item.hideSeriesLabels) {
           const seriesLabel = document.createElement("span");
           seriesLabel.textContent = entry.label;
@@ -2108,6 +2310,9 @@ function renderTotalItems(footer, items) {
         const value = document.createElement("strong");
         value.textContent = entry.formatter(entry.value);
         value.style.color = entry.color;
+        if (entry.actualFormatter && entry.value != null) {
+          value.title = entry.actualFormatter(entry.value);
+        }
         seriesValue.append(value);
         values.append(seriesValue);
       });
@@ -2117,12 +2322,15 @@ function renderTotalItems(footer, items) {
     }
     const value = document.createElement("strong");
     value.textContent = item.formatter(item.value);
+    if (item.actualFormatter && item.value != null) {
+      value.title = item.actualFormatter(item.value);
+    }
     total.append(value);
     footer.append(total);
   });
 }
 
-function chartTotalItems(rows, total, formatter, showAverage = false) {
+function chartTotalItems(rows, total, formatter, showAverage = false, actualFormatter) {
   const format = formatter || number;
   const value = total?.value ?? (rows || []).reduce(
     (sum, row) => sum + Number(row.value || 0), 0,
@@ -2131,12 +2339,14 @@ function chartTotalItems(rows, total, formatter, showAverage = false) {
     label: "Grand total",
     value,
     formatter: format,
+    actualFormatter,
   }];
   if (showAverage) {
     items.push({
       label: "Average per displayed period",
       value: rows?.length ? value / rows.length : null,
       formatter: (average) => Number.isFinite(average) ? format(average) : "—",
+      actualFormatter,
     });
   }
   return items;
@@ -2228,8 +2438,10 @@ function drawBars(canvas, rows, options = {}) {
   const fullRows = options.fullViewRows || rows || [];
   registerPieChartFullView(canvas, rows || [], {
     formatter: options.formatter,
+    actualFormatter: options.actualFormatter,
     totalItems: chartTotalItems(
       fullRows, options.total, options.formatter, options.showAverage,
+      options.actualFormatter,
     ),
   });
   const horizontalLayout = options.horizontal
@@ -2246,7 +2458,7 @@ function drawBars(canvas, rows, options = {}) {
     attachChartTooltip(canvas, []);
     renderChartTotal(
       canvas.parentElement,
-      chartTotalItems(rows, options.total, options.formatter, options.showAverage),
+      chartTotalItems(rows, options.total, options.formatter, options.showAverage, options.actualFormatter),
     );
     return;
   }
@@ -2254,7 +2466,7 @@ function drawBars(canvas, rows, options = {}) {
     drawHorizontalBars(canvas, ctx, width, height, rows, options, horizontalLayout);
     renderChartTotal(
       canvas.parentElement,
-      chartTotalItems(rows, options.total, options.formatter, options.showAverage),
+      chartTotalItems(rows, options.total, options.formatter, options.showAverage, options.actualFormatter),
     );
     return;
   }
@@ -2339,6 +2551,7 @@ function drawBars(canvas, rows, options = {}) {
       hitboxes.push({
         x: centerX - 9, y: y - 9, width: 18, height: 18,
         label: row.label, value, formatter: options.formatter || number,
+        actualFormatter: options.actualFormatter,
         percentage: percent(value, chartTotal),
       });
     } else {
@@ -2356,6 +2569,7 @@ function drawBars(canvas, rows, options = {}) {
       hitboxes.push({
         x, y, width: barWidth, height: barHeight,
         label: row.label, value, formatter: options.formatter || number,
+        actualFormatter: options.actualFormatter,
         percentage: percent(value, chartTotal),
       });
     }
@@ -2372,7 +2586,7 @@ function drawBars(canvas, rows, options = {}) {
   attachChartTooltip(canvas, hitboxes);
   renderChartTotal(
     canvas.parentElement,
-    chartTotalItems(rows, options.total, options.formatter, options.showAverage),
+    chartTotalItems(rows, options.total, options.formatter, options.showAverage, options.actualFormatter),
   );
 }
 
@@ -2496,6 +2710,7 @@ function drawHorizontalBars(canvas, ctx, width, height, rows, options, layout) {
     hitboxes.push({
       x: margin.left - 3, y: y - 2, width: available + 8, height: barHeight + 4,
       label: row.label, value: row.value, formatter: options.formatter || number,
+      actualFormatter: options.actualFormatter,
       ...(options.showPercent === false
         ? {}
         : { percentage: percent(row.value, chartTotal) }),
@@ -2511,6 +2726,7 @@ function drawGroupedBars(canvas, rows, series, totals = {}, options = {}) {
       label: item.label || item.key,
       value: Number(row[item.key] || 0),
       formatter: item.formatter || series[0]?.formatter || number,
+      actualFormatter: item.actualFormatter || series[0]?.actualFormatter,
     }));
     return {
       label: row.label || "Unknown",
@@ -2522,6 +2738,7 @@ function drawGroupedBars(canvas, rows, series, totals = {}, options = {}) {
   });
   registerPieChartFullView(canvas, pieRows, {
     formatter: series[0]?.formatter || number,
+    actualFormatter: series[0]?.actualFormatter,
     totalItems: groupedChartTotalItems(series, totals, rows || [], options),
     description: options.pieDescription || "",
     percentageBasis: options.piePercentageBasis || "of combined total",
@@ -2627,6 +2844,7 @@ function drawGroupedBars(canvas, rows, series, totals = {}, options = {}) {
         label: `${row.label} · ${item.label || item.key}`,
         value,
         formatter: item.formatter || number,
+        actualFormatter: item.actualFormatter,
         ...(percentage === null ? {} : { percentage }),
       });
     });
@@ -2659,12 +2877,14 @@ function groupedChartTotalItems(series, totals, rows, options) {
       color: item.color,
       value,
       formatter,
+      actualFormatter: item.actualFormatter,
     };
   });
   const items = seriesTotals.map((item) => ({
     label: `${options.totalLabel || "Grand total"} · ${item.label}`,
     value: item.value,
     formatter: item.formatter,
+    actualFormatter: item.actualFormatter,
   }));
   if (options.averageTogether) {
     items.push({
@@ -2679,6 +2899,7 @@ function groupedChartTotalItems(series, totals, rows, options) {
         color: item.color,
         value: rows.length ? item.value / rows.length : null,
         formatter: (value) => Number.isFinite(value) ? item.formatter(value) : "—",
+        actualFormatter: item.actualFormatter,
       })),
     });
   } else if (options.showAverage) {
@@ -2687,6 +2908,7 @@ function groupedChartTotalItems(series, totals, rows, options) {
         label: `Average per displayed period · ${item.label}`,
         value: rows.length ? item.value / rows.length : null,
         formatter: (value) => Number.isFinite(value) ? item.formatter(value) : "—",
+        actualFormatter: item.actualFormatter,
       });
     });
   }
@@ -2713,7 +2935,11 @@ function attachChartTooltip(canvas, hitboxes) {
       tooltip.classList.remove("is-visible");
       return;
     }
-    tooltip.textContent = `${point.label}: ${point.formatter(point.value)}`
+    tooltip.textContent = `${point.label}: ${
+      point.actualFormatter
+        ? point.actualFormatter(point.value)
+        : point.formatter(point.value)
+    }`
       + (Number.isFinite(point.percentage)
         ? ` · ${percentLabel(point.percentage)} ${point.percentageBasis || "of total"}`
         : "");
@@ -2878,6 +3104,7 @@ function openChartFullView(sourceCanvas, returnFocus, selectedPieSlice = null) {
         activeSlice = row;
         renderPieFullViewLegend(
           pieLegend, rows, activeSlice, config.formatter, selectSlice,
+          config.actualFormatter,
         );
         $("#chart-full-view-description").textContent =
           pieFullViewDescription(
@@ -2885,20 +3112,24 @@ function openChartFullView(sourceCanvas, returnFocus, selectedPieSlice = null) {
           );
         renderPieFullViewDetails(
           pieDetails, rows, activeSlice, config.formatter, config.description,
+          config.actualFormatter,
         );
         config.draw(canvas, rows, activeSlice, selectSlice);
       };
       renderPieFullViewLegend(
         pieLegend, rows, activeSlice, config.formatter, selectSlice,
+        config.actualFormatter,
       );
       renderPieFullViewDetails(
         pieDetails, rows, activeSlice, config.formatter, config.description,
+        config.actualFormatter,
       );
       config.draw(canvas, rows, activeSlice, selectSlice);
       requestAnimationFrame(() => {
         if (!dialog.open) return;
         renderPieFullViewDetails(
           pieDetails, rows, activeSlice, config.formatter, config.description,
+          config.actualFormatter,
         );
         config.draw(canvas, rows, activeSlice, selectSlice);
       });
@@ -2938,7 +3169,9 @@ function openComparisonChartFullView(source, returnFocus) {
   seriesLegend.replaceChildren();
   chart.className = config.type === "donut"
     ? "comparison-full-view-donut"
-    : "comparison-column-chart comparison-full-view-chart";
+    : config.type === "horizontal"
+      ? "comparison-column-chart comparison-horizontal-chart comparison-full-view-chart"
+      : "comparison-column-chart comparison-full-view-chart";
   legend.hidden = config.type === "donut";
   legend.replaceChildren();
   total.hidden = config.type === "donut";
@@ -2956,12 +3189,24 @@ function openComparisonChartFullView(source, returnFocus) {
     legend.replaceChildren(
       ...[...sourceLegend.children].map((item) => item.cloneNode(true)),
     );
-    chart.style.width = `${Math.max(scroll.clientWidth, rows.length * 130)}px`;
-    chart.style.height = `${scroll.clientHeight}px`;
-    renderComparisonColumnChart(
-      chart, rows, config.series, config.formatter, total, config.totals,
-      config.valueKind, rows,
-    );
+    if (config.type === "horizontal") {
+      chart.style.width = `${scroll.clientWidth}px`;
+      chart.style.height = `${Math.max(
+        scroll.clientHeight,
+        rows.length * (config.series.length * 17 + 12),
+      )}px`;
+      renderComparisonHorizontalChart(
+        chart, rows, config.series, config.formatter, total, config.totals,
+        config.valueKind, rows,
+      );
+    } else {
+      chart.style.width = `${Math.max(scroll.clientWidth, rows.length * 130)}px`;
+      chart.style.height = `${scroll.clientHeight}px`;
+      renderComparisonColumnChart(
+        chart, rows, config.series, config.formatter, total, config.totals,
+        config.valueKind, rows,
+      );
+    }
   });
 }
 
@@ -3131,7 +3376,7 @@ async function refreshOptions(selectedHospital = null) {
   resetRangeStates();
   $("#range-type").value = "Full Range";
   updateRangeControlVisibility();
-  const options = await request("/api/options");
+  const options = await request("/api/options?includeComparison=false");
   state.options = options;
   const previousHospital = $("#hospital-select").value;
   const hospitalChoices = ["All Hospitals", ...dashboardHospitalNames(options)];
@@ -3152,7 +3397,7 @@ async function refreshOptions(selectedHospital = null) {
     ? hospital
     : DASHBOARD_HOSPITALS.includes(currentUploadHospital)
       ? currentUploadHospital
-      : "NIMMS Hospital";
+      : "NIMMS Multi Super Speciality Hospital";
   addOptions($("#upload-hospital-select"), DASHBOARD_HOSPITALS, {
     selected: uploadHospital,
   });
@@ -3160,12 +3405,23 @@ async function refreshOptions(selectedHospital = null) {
     selected: $("#comparison-hospital").value || "All Hospitals",
   });
   syncComparisonModeChoices();
-  await loadComparisonOptions(
-    true,
-    $("#comparison-hospital").value || "All Hospitals",
-  );
-  createComparisonFields();
-  await Promise.all([loadUploads(), loadDashboard()]);
+  state.comparisonOptionsLoaded = false;
+  state.sectionRefreshNeeded.overview = true;
+  state.sectionRefreshNeeded["room-category"] = true;
+  state.sectionRefreshNeeded.comparison = true;
+  state.roomCategoryRequestId += 1;
+  state.roomCategoryRequestKey = null;
+  const activeView = document.querySelector(".view-tab.is-active")?.dataset.view;
+  const refreshTasks = [];
+  if ($("#upload-management").open) refreshTasks.push(loadUploads());
+  if (activeView === "overview") refreshTasks.push(loadDashboard());
+  if (activeView === "room-category") refreshTasks.push(loadRoomCategoryDashboard());
+  if (activeView === "comparison") {
+    await loadComparisonOptions(true, $("#comparison-hospital").value || "All Hospitals");
+    createComparisonFields();
+    refreshTasks.push(loadComparison());
+  }
+  await Promise.all(refreshTasks);
 }
 
 function syncComparisonModeChoices() {
@@ -3442,6 +3698,7 @@ async function loadComparison() {
       toast("Older server detected. Compared the equivalent date ranges; restart the server to update.");
     }
     renderComparison(data);
+    state.sectionRefreshNeeded.comparison = false;
   } catch (error) {
     toast(error.message, true);
   } finally {
@@ -3592,10 +3849,14 @@ function updateHeaderDateRange() {
   if (activeView === "comparison") {
     const ranges = state.comparisonData?.periodRanges;
     if (Array.isArray(ranges) && ranges.length) {
-      header.textContent = ranges
-        .filter((range) => Array.isArray(range) && range.length >= 2)
-        .map(([start, end]) => `${dateText(start)} – ${dateText(end)}`)
-        .join(" vs ");
+      const validRanges = ranges.filter(
+        (range) => Array.isArray(range) && range.length >= 2 && range[0] && range[1],
+      );
+      if (validRanges.length) {
+        const starts = validRanges.map(([start]) => start).sort();
+        const ends = validRanges.map(([, end]) => end).sort();
+        header.textContent = `${dateText(starts[0])} – ${dateText(ends[ends.length - 1])}`;
+      }
     }
     return;
   }
@@ -3627,8 +3888,7 @@ function setComparisonView(view) {
 }
 
 function comparisonValue(value, kind) {
-  if (kind === "fullCrores") return `${fullCrores(value)} Cr`;
-  if (kind === "currency") return money(value);
+  if (kind === "fullCrores" || kind === "currency") return comparisonDisplayMoney(value);
   if (kind === "percent") return `${Number(value || 0).toFixed(1)}%`;
   if (kind === "days") return `${Number(value || 0).toFixed(2)} days`;
   return number(value);
@@ -3636,8 +3896,7 @@ function comparisonValue(value, kind) {
 
 function comparisonDifference(value, kind) {
   const amount = Math.abs(Number(value) || 0);
-  if (kind === "fullCrores") return `${fullCrores(amount)} Cr`;
-  if (kind === "currency") return money(amount);
+  if (kind === "fullCrores" || kind === "currency") return comparisonDisplayMoney(amount);
   if (kind === "percent") return `${amount.toFixed(1)}%`;
   if (kind === "days") return `${amount.toFixed(2)} days`;
   return number(amount);
@@ -3786,7 +4045,11 @@ function renderComparisonKpis(data) {
           metric.kind,
         );
         change.classList.add(delta.tone);
-        change.title = `Change vs ${data.labels[0]}: ${delta.difference} (${delta.percent})`;
+        const changeLabel = (
+          `Change vs ${data.labels[0]}: `
+          + `${comparisonExactChange(metricValue - metricValues[0], metric.kind)} `
+          + `(${delta.percent})`
+        );
         const difference = document.createElement("span");
         difference.className = "comparison-period-difference";
         difference.textContent = delta.difference;
@@ -3794,10 +4057,18 @@ function renderComparisonKpis(data) {
         percent.className = "comparison-period-percent";
         percent.textContent = delta.percent;
         change.append(difference, percent);
-        change.setAttribute("aria-label", change.title);
+        change.setAttribute("aria-label", changeLabel);
       }
       const value = document.createElement("strong");
-      value.textContent = comparisonValue(metricValue, metric.kind);
+      const amount = document.createElement("span");
+      amount.textContent = comparisonValue(metricValue, metric.kind);
+      attachComparisonValueTip(
+        amount,
+        `${displayLabel} · ${data.labels[index]}`,
+        metricValue,
+        metric.kind,
+      );
+      value.append(amount);
       item.append(periodRow, value);
       if (change) item.append(change);
       values.append(item);
@@ -3810,8 +4081,12 @@ function renderComparisonKpis(data) {
       const differenceBadge = document.createElement("span");
       differenceBadge.className = "comparison-difference";
       differenceBadge.textContent = comparisonDifference(difference, metric.kind);
-      differenceBadge.title = `Absolute difference: ${differenceBadge.textContent}`;
-      differenceBadge.setAttribute("aria-label", differenceBadge.title);
+      attachComparisonValueTip(
+        differenceBadge,
+        "Absolute difference",
+        Math.abs(difference),
+        metric.kind,
+      );
 
       const change = document.createElement("span");
       change.className = "comparison-change";
@@ -3838,6 +4113,16 @@ function renderComparisonPeriodLegend(data) {
   const legend = $("#comparison-chart-legend");
   if (!legend) return;
   legend.replaceChildren();
+  if (hasMoreThanTwoComparisonPeriods(data)) {
+    const changeNote = document.createElement("span");
+    changeNote.className = "comparison-chart-change-note";
+    changeNote.textContent = "Revenue net change = final period − first period";
+    changeNote.title = (
+      "For revenue values, compare the final selected period with the first; "
+      + "intermediate periods are shown for context."
+    );
+    legend.append(changeNote);
+  }
   (data.labels || []).forEach((_, index) => {
     const item = document.createElement("span");
     item.className = "comparison-chart-legend-item";
@@ -3850,6 +4135,10 @@ function renderComparisonPeriodLegend(data) {
     item.append(dot, label);
     legend.append(item);
   });
+}
+
+function hasMoreThanTwoComparisonPeriods(data) {
+  return data.hospital !== "All Hospitals" && (data.labels || []).length > 2;
 }
 
 function renderComparisonMovers(data) {
@@ -3887,10 +4176,18 @@ const metric = state.comparisonMoverMetric;
     const rows = Array.isArray(moverRows) && moverRows.length
       ? moverRows
       : comparisonRows;
+    const panelDetailFallback = new Map(
+      (data.moverData?.ipdRevenue?.panels || [])
+        .filter((row) => Array.isArray(row.details) && row.details.length)
+        .map((row) => [row.name, row.details]),
+    );
     const firstIndex = 0;
     const lastIndex = periodLabels.length - 1;
     const showAllPeriods = periodLabels.length > 2;
+    const isAllHospitals = data.hospital === "All Hospitals";
     const isCurrency = metric === "ipdRevenue" || metric === "totalRevenue";
+    const showChangeColumn = !showAllPeriods && !isAllHospitals;
+    const showNetChangeColumns = isCurrency && hasMoreThanTwoComparisonPeriods(data);
     const entities = rows.map((row) => {
       const values = periodLabels.map((_, index) =>
         Number(row.values?.[index]) || 0,
@@ -3901,35 +4198,16 @@ const metric = state.comparisonMoverMetric;
         first: values[firstIndex],
         second: values[lastIndex],
         change: values[lastIndex] - values[firstIndex],
+        details: Array.isArray(row.details) && row.details.length
+          ? row.details
+          : dimension === "panels"
+            ? panelDetailFallback.get(row.name) || []
+            : [],
       };
     });
-    const admissionRows = Array.isArray(data.moverData?.ipdAdmissions?.[dimension])
-      ? data.moverData.ipdAdmissions[dimension]
-      : [];
-    const admissionOrder = new Map(admissionRows
-      .map((row) => {
-        const values = periodLabels.map((_, index) =>
-          Number(row.values?.[index]) || 0,
-        );
-        return {
-          name: row.name || "Unknown",
-          change: values[lastIndex] - values[firstIndex],
-        };
-      })
-      .sort((left, right) =>
-        left.change - right.change || left.name.localeCompare(right.name),
-      )
-      .map((row, index) => [row.name, index]));
-    entities.sort((left, right) => {
-      const leftOrder = admissionOrder.get(left.name);
-      const rightOrder = admissionOrder.get(right.name);
-      if (leftOrder === undefined && rightOrder === undefined) {
-        return left.name.localeCompare(right.name);
-      }
-      if (leftOrder === undefined) return 1;
-      if (rightOrder === undefined) return -1;
-      return leftOrder - rightOrder;
-    });
+    entities.sort((left, right) =>
+      left.name.localeCompare(right.name, undefined, { sensitivity: "base" }),
+    );
     const totals = periodLabels.map((_, index) =>
       entities.reduce((sum, row) => sum + row.values[index], 0),
     );
@@ -3938,26 +4216,123 @@ const metric = state.comparisonMoverMetric;
       doctors: "Doctor",
       panels: "Panel",
     }[dimension];
-    $("#comparison-movers-title").textContent =
-      showAllPeriods
+    $("#comparison-movers-title").textContent = isAllHospitals
+      ? `${dimensionLabel} comparison by hospital`
+      : showAllPeriods
         ? `${dimensionLabel} comparison (all selected periods)`
         : `${dimensionLabel} comparison (${periodLabels[firstIndex]} vs ${periodLabels[lastIndex]})`;
 
     const formatMetric = (value) => {
       if (!isCurrency) return number(value);
-      return money(value);
-    };
-    const formatActualMetric = (value) => isCurrency ? money(value) : number(value);
-    const formatActualChange = (value) => {
-      if (!isCurrency) return number(value);
-      const sign = value > 0 ? "+" : value < 0 ? "−" : "";
-      return `${sign}${money(Math.abs(value))}`;
+      return comparisonDisplayMoney(value);
     };
     const formatChange = (change, first) => {
       if (first === 0 && change > 0) return `+${formatMetric(change)} (new)`;
       const percentage = first !== 0 ? change / first * 100 : 0;
       const sign = change > 0 ? "+" : change < 0 ? "−" : "";
       return `${sign}${formatMetric(Math.abs(change))} (${sign}${Math.abs(percentage).toFixed(1)}%)`;
+    };
+    const formatNetChangeAmount = (change) => {
+      const sign = change > 0 ? "+" : change < 0 ? "−" : "";
+      return `${sign}${formatMetric(Math.abs(change))}`;
+    };
+    const formatNetChangePercent = (change, first) => {
+      if (first === 0) return change > 0 ? "New" : "0.0%";
+      const percentage = change / first * 100;
+      const sign = percentage > 0 ? "+" : percentage < 0 ? "−" : "";
+      return `${sign}${Math.abs(percentage).toFixed(1)}%`;
+    };
+    const detailMetricLabel = {
+      ipdRevenue: "IPD revenue",
+      totalRevenue: "Total revenue",
+      ipdAdmissions: "IPD admissions",
+      ipdDischarges: "IPD discharges",
+      opdConsultations: "OPD consultations",
+      opdServices: "OPD services",
+    }[metric];
+    const renderPanelCategoryDetails = (
+      categoryName, details, aggregateValues,
+    ) => {
+      const detailTable = document.createElement("table");
+      detailTable.className = "comparison-tpa-details-table";
+      const detailHead = document.createElement("thead");
+      const detailHeading = document.createElement("tr");
+      const panelHeading = document.createElement("th");
+      panelHeading.scope = "col";
+      panelHeading.textContent = "Panel";
+      detailHeading.append(panelHeading);
+      const visibleIndexes = showAllPeriods
+        ? periodLabels.map((_, index) => index)
+        : [firstIndex, lastIndex];
+      visibleIndexes.forEach((index) => {
+        const periodHeading = document.createElement("th");
+        periodHeading.scope = "col";
+        periodHeading.textContent = periodLabels[index];
+        detailHeading.append(periodHeading);
+      });
+      detailHead.append(detailHeading);
+      detailTable.append(detailHead);
+      const detailBody = document.createElement("tbody");
+      const sortedDetails = [...details].sort((left, right) => {
+        const total = (detail) => visibleIndexes.reduce(
+          (sum, index) => sum + (Number(
+            detail.values?.[index]?.[detailMetricLabel],
+          ) || 0),
+          0,
+        );
+        return total(right) - total(left);
+      });
+      sortedDetails.forEach((detail) => {
+        const detailRow = document.createElement("tr");
+        const detailName = document.createElement("th");
+        detailName.scope = "row";
+        detailName.textContent = detail.name || "Unknown";
+        detailRow.append(detailName);
+        visibleIndexes.forEach((periodIndex) => {
+          const cell = document.createElement("td");
+          cell.className = `period-${String.fromCharCode(97 + periodIndex)}`;
+          cell.style.color = comparisonSeriesColor(periodIndex);
+          const value = Number(detail.values?.[periodIndex]?.[detailMetricLabel]) || 0;
+          const amount = document.createElement("span");
+          amount.textContent = isCurrency
+            ? comparisonDisplayMoney(value)
+            : number(value);
+          attachComparisonValueTip(
+            amount, `${detail.name || "Unknown"} · ${periodLabels[periodIndex]} · ${detailMetricLabel}`,
+            value, isCurrency ? "currency" : "count",
+          );
+          cell.append(amount);
+          detailRow.append(cell);
+        });
+        detailBody.append(detailRow);
+      });
+      detailTable.append(detailBody);
+      const totalRow = document.createElement("tr");
+      const totalName = document.createElement("th");
+      totalName.scope = "row";
+      totalName.textContent = `${categoryName} total`;
+      totalRow.append(totalName);
+      visibleIndexes.forEach((periodIndex) => {
+        const cell = document.createElement("td");
+        cell.style.color = comparisonSeriesColor(periodIndex);
+        const value = Number(aggregateValues?.[periodIndex]) || 0;
+        const amount = document.createElement("strong");
+        amount.textContent = isCurrency
+          ? comparisonDisplayMoney(value)
+          : number(value);
+        attachComparisonValueTip(
+          amount,
+          `${categoryName} total · ${periodLabels[periodIndex]} · ${detailMetricLabel}`,
+          value,
+          isCurrency ? "currency" : "count",
+        );
+        cell.append(amount);
+        totalRow.append(cell);
+      });
+      const detailFoot = document.createElement("tfoot");
+      detailFoot.append(totalRow);
+      detailTable.append(detailFoot);
+      return detailTable;
     };
     const container = $("#comparison-mover-list");
     container.replaceChildren();
@@ -3979,6 +4354,7 @@ const metric = state.comparisonMoverMetric;
 
     const table = document.createElement("table");
     table.className = "comparison-mover-table";
+    table.classList.toggle("has-net-change-columns", showNetChangeColumns);
     const head = document.createElement("thead");
     const heading = document.createElement("tr");
     [
@@ -3986,11 +4362,17 @@ const metric = state.comparisonMoverMetric;
       ...(showAllPeriods
         ? periodLabels
         : [periodLabels[firstIndex], periodLabels[lastIndex]]),
-      showAllPeriods ? "Net change" : "Change",
+      ...(showChangeColumn ? ["Change"] : []),
+      ...(showNetChangeColumns ? ["Net change (amount)", "Net change (%)"] : []),
     ]
       .forEach((text) => {
         const cell = document.createElement("th");
         cell.textContent = text;
+        if (text === "Net change (amount)") {
+          cell.title = "Final selected period minus first selected period.";
+        } else if (text === "Net change (%)") {
+          cell.title = "Percentage change relative to the first selected period.";
+        }
         heading.append(cell);
       });
     head.append(heading);
@@ -4000,33 +4382,122 @@ const metric = state.comparisonMoverMetric;
       const tr = document.createElement("tr");
       const name = document.createElement("th");
       name.scope = "row";
-      name.textContent = row.name;
+      let detailsRow = null;
+      if (row.details.length) {
+        const toggle = document.createElement("button");
+        toggle.className = "comparison-tpa-toggle";
+        toggle.type = "button";
+        toggle.textContent = row.name;
+        toggle.title = `Show the individual panels grouped under ${row.name}`;
+        const isExpanded = state.comparisonExpandedPanelCategories.has(row.name);
+        toggle.setAttribute("aria-expanded", String(isExpanded));
+        name.append(toggle);
+        detailsRow = document.createElement("tr");
+        detailsRow.className = "comparison-tpa-details-row";
+        detailsRow.hidden = !isExpanded;
+        const detailsCell = document.createElement("td");
+        detailsCell.colSpan = heading.children.length;
+        detailsCell.append(
+          renderPanelCategoryDetails(row.name, row.details, row.values),
+        );
+        detailsRow.append(detailsCell);
+        toggle.addEventListener("click", () => {
+          const expanded = !state.comparisonExpandedPanelCategories.has(row.name);
+          if (expanded) {
+            state.comparisonExpandedPanelCategories.add(row.name);
+          } else {
+            state.comparisonExpandedPanelCategories.delete(row.name);
+          }
+          detailsRow.hidden = !expanded;
+          toggle.setAttribute("aria-expanded", String(expanded));
+        });
+      } else {
+        name.textContent = row.name;
+      }
       tr.append(name);
       const visibleValues = showAllPeriods
         ? row.values
         : [row.first, row.second];
+      const visiblePeriodLabels = showAllPeriods
+        ? periodLabels
+        : [periodLabels[firstIndex], periodLabels[lastIndex]];
       visibleValues.forEach((value, index) => {
         const cell = document.createElement("td");
         cell.className = `mover-period-value period-${String.fromCharCode(97 + index)}`;
         cell.style.color = comparisonSeriesColor(index);
-        cell.textContent = formatMetric(value);
-        cell.title = formatActualMetric(value);
+        const amount = document.createElement("span");
+        amount.textContent = formatMetric(value);
+        attachComparisonValueTip(
+          amount,
+          `${row.name} · ${visiblePeriodLabels[index]}`,
+          value,
+          isCurrency ? "currency" : "count",
+        );
+        cell.append(amount);
         tr.append(cell);
       });
-      const change = document.createElement("td");
-      change.className = `mover-change ${
-        row.change > 0 ? "increase" : row.change < 0 ? "decrease" : "neutral"
-      }`;
-      change.style.color = comparisonChangeColor(
-        row.first,
-        row.second,
-        showAllPeriods ? firstIndex : 0,
-        showAllPeriods ? lastIndex : 1,
-      );
-      change.textContent = formatChange(row.change, row.first);
-      change.title = formatActualChange(row.change);
-      tr.append(change);
+      if (showChangeColumn) {
+        const change = document.createElement("td");
+        change.className = `mover-change ${
+          row.change > 0 ? "increase" : row.change < 0 ? "decrease" : "neutral"
+        }`;
+        change.style.color = comparisonChangeColor(
+          row.first,
+          row.second,
+          showAllPeriods ? firstIndex : 0,
+          showAllPeriods ? lastIndex : 1,
+        );
+        const amount = document.createElement("span");
+        amount.textContent = formatChange(row.change, row.first);
+        attachComparisonValueTip(
+          amount,
+          `${row.name} · ${showAllPeriods ? "Net change" : "Change"}`,
+          row.change,
+          isCurrency ? "currency" : "count",
+          comparisonExactChange,
+        );
+        change.append(amount);
+        tr.append(change);
+      }
+      if (showNetChangeColumns) {
+        const changeAmount = document.createElement("td");
+        changeAmount.className = "mover-change";
+        const changePercent = document.createElement("td");
+        changePercent.className = "mover-change-percent";
+        [changeAmount, changePercent].forEach((cell) => {
+          cell.style.color = comparisonChangeColor(
+            row.first,
+            row.second,
+            firstIndex,
+            lastIndex,
+          );
+        });
+        const amount = document.createElement("span");
+        amount.textContent = formatNetChangeAmount(row.change);
+        attachComparisonValueTip(
+          amount,
+          `${row.name} · Net change amount`,
+          row.change,
+          "currency",
+          comparisonExactChange,
+        );
+        changeAmount.append(amount);
+        const percentage = (row.change / row.first) * 100;
+        const percent = document.createElement("span");
+        percent.textContent = formatNetChangePercent(row.change, row.first);
+        if (row.first !== 0) {
+          attachComparisonValueTip(
+            percent,
+            `${row.name} · Net change percentage`,
+            percentage,
+            "percent",
+          );
+        }
+        changePercent.append(percent);
+        tr.append(changeAmount, changePercent);
+      }
       body.append(tr);
+      if (detailsRow) body.append(detailsRow);
     });
     table.append(body);
     const foot = document.createElement("tfoot");
@@ -4040,24 +4511,81 @@ const metric = state.comparisonMoverMetric;
       const cell = document.createElement("td");
       cell.className = `mover-period-value period-${String.fromCharCode(97 + index)}`;
       cell.style.color = comparisonSeriesColor(index);
-      cell.textContent = formatMetric(value);
-      cell.title = formatActualMetric(value);
+      const amount = document.createElement("span");
+      amount.textContent = formatMetric(value);
+      attachComparisonValueTip(
+        amount,
+        `Total · ${showAllPeriods ? periodLabels[index] : index ? periodLabels[lastIndex] : periodLabels[firstIndex]}`,
+        value,
+        isCurrency ? "currency" : "count",
+      );
+      cell.append(amount);
       totalRow.append(cell);
     });
-    const totalChange = document.createElement("td");
-    const totalDiff = totals[lastIndex] - totals[firstIndex];
-    totalChange.className = `mover-change ${
-      totalDiff > 0 ? "increase" : totalDiff < 0 ? "decrease" : "neutral"
-    }`;
-    totalChange.style.color = comparisonChangeColor(
-      totals[firstIndex],
-      totals[lastIndex],
-      showAllPeriods ? firstIndex : 0,
-      showAllPeriods ? lastIndex : 1,
-    );
-    totalChange.textContent = formatChange(totalDiff, totals[firstIndex]);
-    totalChange.title = formatActualChange(totalDiff);
-    totalRow.append(totalChange);
+    if (showChangeColumn) {
+      const totalChange = document.createElement("td");
+      const totalDiff = totals[lastIndex] - totals[firstIndex];
+      totalChange.className = `mover-change ${
+        totalDiff > 0 ? "increase" : totalDiff < 0 ? "decrease" : "neutral"
+      }`;
+      totalChange.style.color = comparisonChangeColor(
+        totals[firstIndex],
+        totals[lastIndex],
+        showAllPeriods ? firstIndex : 0,
+        showAllPeriods ? lastIndex : 1,
+      );
+      const amount = document.createElement("span");
+      amount.textContent = formatChange(totalDiff, totals[firstIndex]);
+      attachComparisonValueTip(
+        amount,
+        `Total · ${showAllPeriods ? "Net change" : "Change"}`,
+        totalDiff,
+        isCurrency ? "currency" : "count",
+        comparisonExactChange,
+      );
+      totalChange.append(amount);
+      totalRow.append(totalChange);
+    }
+    if (showNetChangeColumns) {
+      const totalDiff = totals[lastIndex] - totals[firstIndex];
+      const changeAmount = document.createElement("td");
+      changeAmount.className = "mover-change";
+      const changePercent = document.createElement("td");
+      changePercent.className = "mover-change-percent";
+      [changeAmount, changePercent].forEach((cell) => {
+        cell.style.color = comparisonChangeColor(
+          totals[firstIndex],
+          totals[lastIndex],
+          firstIndex,
+          lastIndex,
+        );
+      });
+      const amount = document.createElement("span");
+      amount.textContent = formatNetChangeAmount(totalDiff);
+      attachComparisonValueTip(
+        amount,
+        "Total · Net change amount",
+        totalDiff,
+        "currency",
+        comparisonExactChange,
+      );
+      changeAmount.append(amount);
+      const percentage = totals[firstIndex]
+        ? totalDiff / totals[firstIndex] * 100
+        : 0;
+      const percent = document.createElement("span");
+      percent.textContent = formatNetChangePercent(totalDiff, totals[firstIndex]);
+      if (totals[firstIndex] !== 0) {
+        attachComparisonValueTip(
+          percent,
+          "Total · Net change percentage",
+          percentage,
+          "percent",
+        );
+      }
+      changePercent.append(percent);
+      totalRow.append(changeAmount, changePercent);
+    }
     foot.append(totalRow);
     table.append(foot);
     container.append(table);
@@ -4179,40 +4707,49 @@ function showComparisonTip(title, lines, event) {
 }
 
 function showComparisonTipFor(target, event) {
-  if (target.dataset.comparisonTip) {
-    const tip = JSON.parse(target.dataset.comparisonTip);
-    showComparisonTip(tip.title, tip.lines, event);
-    return;
-  }
-  const details = JSON.parse(target.dataset.comparisonValues || "[]");
-  const currency = target.dataset.valueKind === "currency";
-  showComparisonTip(target.dataset.comparisonCategory, details.map((item) => ({
-    label: item.label,
-    value: `${currency ? money(item.value) : number(item.value)} · ${percentLabel(item.percentage)}`,
-  })), event);
+  const tip = JSON.parse(target.dataset.comparisonTip);
+  showComparisonTip(tip.title, tip.lines, event);
 }
 
-function makeComparisonCategoryInteractive(group, row, series, valueKind, totals) {
-  const label = row.label || "Unknown";
-  group.dataset.comparisonCategory = label;
-  group.dataset.comparisonValues = JSON.stringify(series.map((item, index) => ({
-    label: item.label,
-    value: Number(row[item.key]) || 0,
-    percentage: percent(row[item.key], totals[index]),
-    change: index ? comparisonShareChange(row, series, totals, index) : "neutral",
-  })));
-  group.dataset.valueKind = valueKind;
-  group.setAttribute("role", "button");
-  group.tabIndex = 0;
-  group.setAttribute("aria-label", `Show comparison values for ${label}`);
+function comparisonPointTooltip(category, seriesLabel, value, percentage, valueKind) {
+  return JSON.stringify({
+    title: category,
+    lines: [
+      { label: seriesLabel, value: comparisonExactValue(value, valueKind) },
+      { label: "Share", value: percentLabel(percentage) },
+    ],
+  });
 }
 
-function comparisonShareChange(row, series, totals, index) {
-  const currentShare = percent(row[series[index].key], totals[index]);
-  const previousShare = percent(row[series[index - 1].key], totals[index - 1]);
-  if (currentShare > previousShare) return "positive";
-  if (currentShare < previousShare) return "negative";
-  return "neutral";
+function attachComparisonChartTotalTips(element, series, totals, valueKind) {
+  element.querySelectorAll(".chart-total-item").forEach((item, index) => {
+    const value = item.querySelector("strong");
+    if (!value || totals?.[index] == null) return;
+    attachComparisonValueTip(
+      value,
+      `Total · ${series[index]?.label || "Value"}`,
+      totals[index],
+      valueKind,
+    );
+  });
+}
+
+function compactComparisonChartRows(
+  rows, series, limit = COMPARISON_COMPACT_CATEGORY_LIMIT,
+) {
+  const categories = Array.isArray(rows) ? rows : [];
+  if (categories.length <= limit) return categories;
+
+  const visible = categories.slice(0, limit - 1);
+  const hidden = categories.slice(limit - 1);
+  visible.push({
+    label: "Others",
+    ...Object.fromEntries(series.map((item) => [
+      item.key,
+      hidden.reduce((sum, row) => sum + (Number(row[item.key]) || 0), 0),
+    ])),
+  });
+  return visible;
 }
 
 function renderComparisonColumnChart(
@@ -4230,12 +4767,15 @@ function renderComparisonColumnChart(
   container.replaceChildren();
   const compact = container.classList.contains("comparison-compact-chart");
   const fullView = container.classList.contains("comparison-full-view-chart");
+  const displayRows = compact
+    ? compactComparisonChartRows(fullRows, series)
+    : rows;
   container.style.paddingTop = compact
     ? `${20 + Math.max(0, series.length - 1) * 14}px`
     : fullView
       ? "8px"
       : `${36 + Math.max(0, series.length - 1) * 30}px`;
-  const rowCount = Array.isArray(rows) ? rows.length : 0;
+  const rowCount = Array.isArray(displayRows) ? displayRows.length : 0;
   container.style.gridTemplateColumns = `repeat(${Math.max(rowCount, 1)}, minmax(0, 1fr))`;
   container.dataset.seriesCount = String(series.length);
   if (totalsElement) {
@@ -4246,8 +4786,9 @@ function renderComparisonColumnChart(
         formatter,
       }))
       : []);
+    attachComparisonChartTotalTips(totalsElement, series, totals, valueKind);
   }
-  if (!Array.isArray(rows) || !rows.length) {
+  if (!Array.isArray(displayRows) || !displayRows.length) {
     const empty = document.createElement("p");
     empty.className = "comparison-bars-empty";
     empty.textContent = "No matching data in these comparison periods.";
@@ -4256,15 +4797,14 @@ function renderComparisonColumnChart(
   }
 
   const seriesTotals = series.map((item, index) => Number(totals?.[index])
-    || rows.reduce((sum, row) => sum + Number(row[item.key] || 0), 0));
+    || displayRows.reduce((sum, row) => sum + Number(row[item.key] || 0), 0));
   const maximum = Math.max(
     1,
-    ...rows.flatMap((row) => series.map((item) => Number(row[item.key]) || 0)),
+    ...displayRows.flatMap((row) => series.map((item) => Number(row[item.key]) || 0)),
   );
-  rows.forEach((row) => {
+  displayRows.forEach((row) => {
     const group = document.createElement("div");
     group.className = "comparison-column-group";
-    makeComparisonCategoryInteractive(group, row, series, valueKind, seriesTotals);
     const valueLabels = fullView ? document.createElement("div") : null;
     if (valueLabels) valueLabels.className = "comparison-full-view-values";
     const plot = document.createElement("div");
@@ -4276,7 +4816,13 @@ function renderComparisonColumnChart(
       bar.className = `comparison-column-bar${item.key === "first" ? "" : ` ${item.key}`}`;
       bar.style.backgroundColor = item.color;
       bar.style.height = `${Math.sqrt(value / maximum) * 78}%`;
-      bar.setAttribute("aria-label", `${item.label}: ${formatter(value)}, ${percentLabel(percentage)} of total`);
+      bar.setAttribute(
+        "aria-label",
+        `${item.label}: ${comparisonExactValue(value, valueKind)}, ${percentLabel(percentage)} of total`,
+      );
+      bar.dataset.comparisonTip = comparisonPointTooltip(
+        row.label || "Unknown", item.label || item.key, value, percentage, valueKind,
+      );
       const amount = document.createElement("span");
       amount.className = fullView
         ? `comparison-full-view-value${seriesIndex === 1 ? " second" : seriesIndex === 2 ? " third" : ""}`
@@ -4288,8 +4834,15 @@ function renderComparisonColumnChart(
       const formattedAmount = document.createElement("span");
       formattedAmount.className = "comparison-chart-amount";
       formattedAmount.textContent = formatter(value);
+      if (fullView) {
+        attachComparisonValueTip(
+          formattedAmount,
+          `${row.label || "Unknown"} · ${item.label || item.key}`,
+          value,
+          valueKind,
+        );
+      }
       amount.append(formattedAmount, share);
-      amount.title = `${formatter(value)} · ${percentLabel(percentage)} of total`;
       if (fullView) {
         valueLabels.append(amount);
       } else {
@@ -4312,11 +4865,26 @@ function renderComparisonColumnChart(
 
 function renderComparisonHorizontalChart(
   container, rows, series, formatter = number, totalsElement = null, totals = null,
-  valueKind = "count",
+  valueKind = "count", fullRows = rows,
 ) {
+  registerComparisonChartFullView(container, {
+    type: "horizontal",
+    rows: Array.isArray(fullRows) ? fullRows : [],
+    series,
+    formatter,
+    totals,
+    valueKind,
+  });
   container.replaceChildren();
   container.classList.add("comparison-horizontal-chart");
+  const compact = container.classList.contains("comparison-compact-chart");
+  const displayRows = compact
+    ? compactComparisonChartRows(
+      fullRows, series, COMPARISON_HORIZONTAL_COMPACT_CATEGORY_LIMIT,
+    )
+    : rows;
   container.dataset.seriesCount = String(series.length);
+  container.style.padding = compact ? "2px 0" : "8px 0";
   if (totalsElement) {
     renderTotalItems(totalsElement, totals
       ? series.map((item, index) => ({
@@ -4325,8 +4893,9 @@ function renderComparisonHorizontalChart(
         formatter,
       }))
       : []);
+    attachComparisonChartTotalTips(totalsElement, series, totals, valueKind);
   }
-  if (!Array.isArray(rows) || !rows.length) {
+  if (!Array.isArray(displayRows) || !displayRows.length) {
     const empty = document.createElement("p");
     empty.className = "comparison-bars-empty";
     empty.textContent = "No matching data in these comparison periods.";
@@ -4335,15 +4904,14 @@ function renderComparisonHorizontalChart(
   }
 
   const seriesTotals = series.map((item, index) => Number(totals?.[index])
-    || rows.reduce((sum, row) => sum + Number(row[item.key] || 0), 0));
+    || displayRows.reduce((sum, row) => sum + Number(row[item.key] || 0), 0));
   const maximum = Math.max(
     1,
-    ...rows.flatMap((row) => series.map((item) => Number(row[item.key]) || 0)),
+    ...displayRows.flatMap((row) => series.map((item) => Number(row[item.key]) || 0)),
   );
-  rows.forEach((row) => {
+  displayRows.forEach((row) => {
     const group = document.createElement("div");
     group.className = "comparison-horizontal-group";
-    makeComparisonCategoryInteractive(group, row, series, valueKind, seriesTotals);
     const label = document.createElement("strong");
     label.className = "comparison-horizontal-label";
     label.textContent = row.label || "Unknown";
@@ -4360,14 +4928,26 @@ function renderComparisonHorizontalChart(
       const bar = document.createElement("span");
       bar.className = `comparison-horizontal-bar${item.key === "first" ? "" : ` ${item.key}`}`;
       bar.style.backgroundColor = item.color;
-      bar.style.width = `${value / maximum * 100}%`;
-      bar.setAttribute("aria-label", `${item.label}: ${formatter(value)}, ${percentLabel(percentage)} of total`);
+      bar.style.width = `${value > 0 ? Math.sqrt(value / maximum) * 100 : 0}%`;
+      bar.setAttribute(
+        "aria-label",
+        `${item.label}: ${comparisonExactValue(value, valueKind)}, ${percentLabel(percentage)} of total`,
+      );
+      bar.dataset.comparisonTip = comparisonPointTooltip(
+        row.label || "Unknown", item.label || item.key, value, percentage, valueKind,
+      );
       track.append(bar);
       const amount = document.createElement("strong");
       amount.className = "comparison-horizontal-value";
       const formattedAmount = document.createElement("span");
       formattedAmount.className = "comparison-chart-amount";
       formattedAmount.textContent = formatter(value);
+      attachComparisonValueTip(
+        formattedAmount,
+        `${row.label || "Unknown"} · ${item.label || item.key}`,
+        value,
+        valueKind,
+      );
       const share = document.createElement("span");
       share.className = "comparison-chart-percent";
       share.style.color = comparisonSeriesColor(seriesIndex);
@@ -4427,14 +5007,21 @@ function renderComparisonTrendTables(data) {
   const trends = data.trends || {};
   const monthWindowComparison = $("#comparison-mode")?.value === "Last Months"
     && labels.length === 2;
+  const isAllHospitals = data.hospital === "All Hospitals";
   const previousWindowStart = data.periodRanges?.[0]?.[0];
   const periodSummary = $("#comparison-mode")?.value === "Period"
     && labels.length === 3;
   const items = [
-    { trend: trends.admissions, fallback: "IPD admission trend", format: number },
-    { trend: trends.discharges, fallback: "IPD discharge trend", format: number },
-    { trend: trends.revenue || comparisonRevenueTrend(data), fallback: "Total revenue trend", format: money, revenue: true },
-    { trend: trends.opdConsultations, fallback: "OPD consultation trend", format: number },
+    { trend: trends.admissions, fallback: "IPD admission trend", format: number, valueKind: "count" },
+    { trend: trends.discharges, fallback: "IPD discharge trend", format: number, valueKind: "count" },
+    {
+      trend: trends.revenue || comparisonRevenueTrend(data),
+      fallback: "Total revenue trend",
+      format: comparisonDisplayMoney,
+      valueKind: "currency",
+      revenue: true,
+    },
+    { trend: trends.opdConsultations, fallback: "OPD consultation trend", format: number, valueKind: "count" },
   ];
 
   const changeText = (first, last, format) => {
@@ -4445,15 +5032,16 @@ function renderComparisonTrendTables(data) {
   };
   const tone = (first, last) => (last > first ? "increase" : last < first ? "decrease" : "neutral");
 
-  const buildTable = (firstHeading, rows, format, totals) => {
+  const buildTable = (firstHeading, rows, format, totals, showChange, valueKind) => {
     const table = document.createElement("table");
     const isDayTrend = firstHeading === "Day";
     table.className = monthWindowComparison
       ? "comparison-trend-table comparison-month-window-table"
       : "comparison-trend-table";
+    table.classList.toggle("no-change", !showChange);
     if (isDayTrend) {
       table.classList.add("comparison-trend-day-table");
-      table.style.minWidth = `${56 + labels.length * 120 + 230}px`;
+      table.style.minWidth = `${56 + labels.length * 120 + (showChange ? 230 : 0)}px`;
       const columns = document.createElement("colgroup");
       const dayColumn = document.createElement("col");
       dayColumn.style.width = "56px";
@@ -4463,16 +5051,18 @@ function renderComparisonTrendTables(data) {
         periodColumn.style.width = "120px";
         columns.append(periodColumn);
       });
-      const changeColumn = document.createElement("col");
-      changeColumn.style.width = "230px";
-      columns.append(changeColumn);
+      if (showChange) {
+        const changeColumn = document.createElement("col");
+        changeColumn.style.width = "230px";
+        columns.append(changeColumn);
+      }
       table.append(columns);
     }
     const head = document.createElement("thead");
     const headRow = document.createElement("tr");
     const columnLabels = monthWindowComparison
       ? ["Month", "Previous", "Selected", "Change"]
-      : [firstHeading, ...labels, "Change"];
+      : [firstHeading, ...labels, ...(showChange ? ["Change"] : [])];
     columnLabels.forEach((text) => {
       const th = document.createElement("th");
       th.textContent = text;
@@ -4490,19 +5080,39 @@ function renderComparisonTrendTables(data) {
         const td = document.createElement("td");
         td.className = `period-${Math.min(index, 2)}`;
         td.style.color = comparisonSeriesColor(index);
-        td.textContent = format(value);
+        const amount = document.createElement("span");
+        amount.textContent = format(value);
+        attachComparisonValueTip(
+          amount,
+          `${name} · ${labels[index]}`,
+          value,
+          valueKind,
+        );
+        td.append(amount);
         tr.append(td);
       });
-      const td = document.createElement("td");
-      td.className = `change ${tone(values[0], values[lastIndex])}`;
-      td.style.color = comparisonChangeColor(
-        values[0],
-        values[lastIndex],
-        0,
-        lastIndex,
-      );
-      td.textContent = changeText(values[0], values[lastIndex], format);
-      tr.append(td);
+      if (showChange) {
+        const diff = values[lastIndex] - values[0];
+        const td = document.createElement("td");
+        td.className = `change ${tone(values[0], values[lastIndex])}`;
+        td.style.color = comparisonChangeColor(
+          values[0],
+          values[lastIndex],
+          0,
+          lastIndex,
+        );
+        const amount = document.createElement("span");
+        amount.textContent = changeText(values[0], values[lastIndex], format);
+        attachComparisonValueTip(
+          amount,
+          `${name} · ${periodCount > 2 ? "Net change" : "Change"}`,
+          diff,
+          valueKind,
+          comparisonExactChange,
+        );
+        td.append(amount);
+        tr.append(td);
+      }
       parent.append(tr);
     };
     rows.forEach((row, rowIndex) => {
@@ -4531,15 +5141,27 @@ function renderComparisonTrendTables(data) {
     return table;
   };
 
-  items.forEach(({ trend, fallback, format }) => {
+  items.forEach(({ trend, fallback, format, valueKind, revenue }) => {
     const card = document.createElement("article");
     card.className = "panel comparison-trend-table-card";
     const isDayTrend = trend?.granularity === "day";
+    const heading = document.createElement("div");
+    heading.className = "comparison-trend-table-heading";
     const title = document.createElement("h3");
     title.textContent = periodSummary
       ? (trend?.title || fallback).replace(/ trend by (day|month|period)$/i, " totals by billing period")
       : trend?.title || fallback;
-    card.append(title);
+    heading.append(title);
+    if (revenue && hasMoreThanTwoComparisonPeriods(data)) {
+      const changeNote = document.createElement("span");
+      changeNote.className = "comparison-trend-change-note";
+      changeNote.textContent = "Revenue net change: final − first";
+      changeNote.title = (
+        "Revenue net change compares the final selected period with the first selected period."
+      );
+      heading.append(changeNote);
+    }
+    card.append(heading);
     if (monthWindowComparison) {
       const periodNote = document.createElement("p");
       periodNote.className = "comparison-trend-period-note";
@@ -4581,9 +5203,19 @@ function renderComparisonTrendTables(data) {
         const total = document.createElement("td");
         total.className = `period-${Math.min(index, 2)}`;
         total.style.color = comparisonSeriesColor(index);
-        total.textContent = data.recordCounts?.[index] === 0
+        const amount = document.createElement("span");
+        amount.textContent = data.recordCounts?.[index] === 0
           ? "No data"
           : format(Number(totals[index]) || 0);
+        if (data.recordCounts?.[index] !== 0) {
+          attachComparisonValueTip(
+            amount,
+            `${label} total`,
+            Number(totals[index]) || 0,
+            valueKind,
+          );
+        }
+        total.append(amount);
         row.append(period, total);
         body.append(row);
       });
@@ -4603,6 +5235,11 @@ function renderComparisonTrendTables(data) {
         rows,
         format,
         trend.totals && trend.totals.length ? trend.totals : null,
+        !isAllHospitals && (
+          periodCount <= 2
+          || Boolean(revenue && hasMoreThanTwoComparisonPeriods(data))
+        ),
+        valueKind,
       ));
       card.append(tableWrap);
     }
@@ -4639,17 +5276,6 @@ function renderComparisonTargetDonuts(data) {
     const card = document.createElement("article");
     card.className = "panel comparison-donut-card";
     card.tabIndex = 0;
-    const lines = [];
-    if (range) lines.push({ label: "Date range", value: range });
-    lines.push({ label: "Total target", value: money(target) });
-    lines.push({ label: "Revenue achieved", value: money(actual) });
-    lines.push({ label: "Achieved", value: `${achieved.toFixed(1)}%`, tone: exceeded ? "good" : "" });
-    if (exceeded) {
-      lines.push({ label: "Extra achieved", value: `${money(actual - target)} (${(achieved - 100).toFixed(1)}% above target)`, tone: "good" });
-    } else {
-      lines.push({ label: "Left to target", value: `${Math.max(0, 100 - achieved).toFixed(1)}% (${money(Math.max(0, target - actual))})`, tone: "bad" });
-    }
-    card.dataset.comparisonTip = JSON.stringify({ title: `${label} · revenue target`, lines });
 
     const heading = document.createElement("h3");
     heading.textContent = label;
@@ -4664,7 +5290,32 @@ function renderComparisonTargetDonuts(data) {
     svg.setAttribute("viewBox", "0 0 180 180");
     svg.setAttribute("class", "comparison-donut-svg");
     svg.setAttribute("role", "img");
-    svg.setAttribute("aria-label", `${label}: ${achieved.toFixed(1)}% of revenue target achieved`);
+    svg.setAttribute(
+      "aria-label",
+      `${label}: ${achieved.toFixed(1)}% achieved; revenue ${comparisonExactValue(actual, "currency")}; target ${comparisonExactValue(target, "currency")}`,
+    );
+    const details = [
+      { label: "Revenue", value: comparisonExactValue(actual, "currency") },
+      { label: "Target", value: comparisonExactValue(target, "currency") },
+      {
+        label: "Achievement",
+        value: target > 0 ? `${achieved.toFixed(1)}%` : "No target set",
+      },
+    ];
+    if (target > 0) {
+      details.push(exceeded
+        ? {
+          label: "Above target",
+          value: comparisonExactValue(actual - target, "currency"),
+        }
+        : {
+          label: "Remaining",
+          value: comparisonExactValue(Math.max(0, target - actual), "currency"),
+        });
+    }
+    attachComparisonDetailsTip(svg, `${label} target achievement`, details);
+    const title = document.createElementNS(svgNS, "title");
+    title.textContent = details.map((detail) => `${detail.label}: ${detail.value}`).join(" · ");
     const ring = (className) => {
       const circle = document.createElementNS(svgNS, "circle");
       circle.setAttribute("class", className);
@@ -4693,25 +5344,40 @@ function renderComparisonTargetDonuts(data) {
     caption.setAttribute("y", 112);
     caption.setAttribute("text-anchor", "middle");
     caption.textContent = "of target";
-    svg.append(track, arc, extraArc, percentText, caption);
+    svg.append(title, track, arc, extraArc, percentText, caption);
 
     const key = document.createElement("div");
     key.className = "comparison-donut-key";
-    const keyItem = (dotColor, text) => {
+    const keyItem = (dotColor, text, exactLabel = "", exactValue = null) => {
       const item = document.createElement("span");
       const dot = document.createElement("i");
       dot.style.background = dotColor;
-      item.append(dot, text);
+      const value = document.createElement("span");
+      value.textContent = text;
+      if (exactLabel && exactValue !== null) {
+        attachComparisonValueTip(value, exactLabel, exactValue, "currency");
+      }
+      item.append(dot, value);
       return item;
     };
     key.append(
       keyItem(
         color,
-        exceeded ? `Target met ${money(target)}` : `Achieved ${achieved.toFixed(1)}%`,
+        exceeded ? `Target met ${comparisonDisplayMoney(target)}` : `Achieved ${achieved.toFixed(1)}%`,
+        exceeded ? "Revenue target" : "",
+        exceeded ? target : null,
       ),
       exceeded
-        ? keyItem(extraColor, `Extra achieved ${money(actual - target)}`)
-        : keyItem("#dbe5eb", `Left ${Math.max(0, 100 - achieved).toFixed(1)}%`),
+        ? keyItem(
+          extraColor,
+          `Extra achieved ${comparisonDisplayMoney(actual - target)}`,
+          "Extra revenue achieved",
+          actual - target,
+        )
+        : keyItem(
+          "#dbe5eb",
+          `Left ${Math.max(0, 100 - achieved).toFixed(1)}%`,
+        ),
     );
     card.append(headingRow, rangeLine, svg, key);
     registerComparisonDonutFullView(
@@ -4743,7 +5409,10 @@ function scheduleComparisonChart() {
     }));
     const draw = (selector, key, rows, currency = false, fullRows = rows) => {
       const container = $(selector);
-      renderComparisonColumnChart(
+      const renderChart = key === "opdServices"
+        ? renderComparisonColumnChart
+        : renderComparisonHorizontalChart;
+      renderChart(
         container, rows, series, currency ? compactMoney : number,
         $(`${selector}-total`), comparisonChartTotals(data, key, labels),
         currency ? "currency" : "count",
@@ -4877,7 +5546,7 @@ function renderComparisonInsights(data) {
   const opdDifference = last("opdRevenue") - first("opdRevenue");
   add(
     `OPD revenue ${opdDifference >= 0 ? "rose" : "fell"} by `
-      + `${money(Math.abs(opdDifference))} (${comparisonText("opdRevenue")}).`,
+      + `${comparisonDisplayMoney(Math.abs(opdDifference))} (${comparisonText("opdRevenue")}).`,
     opdDifference >= 0 ? "positive" : "negative",
   );
 

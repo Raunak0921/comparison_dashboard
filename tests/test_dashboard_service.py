@@ -148,6 +148,45 @@ class WebDashboardServiceTests(unittest.TestCase):
             result["charts"]["totals"]["patientFlow"]["Admissions"], 1
         )
 
+    def test_all_hospitals_dashboard_includes_matching_hospital_kpis(self):
+        all_hospitals = dashboard_service.get_dashboard({
+            "hospital": "All Hospitals",
+        })
+        self.assertTrue(all_hospitals["hasData"])
+        hospital_summaries = dashboard_service.get_dashboard_hospital_kpis({
+            "hospital": "All Hospitals",
+        })
+        surya = dashboard_service.get_dashboard({
+            "hospital": "Surya Hospital",
+        })
+        surya_summary = next(
+            item for item in hospital_summaries["hospitalKpis"]
+            if item["dataset"]["hospital_name"] == "Surya Hospital"
+        )
+        self.assertEqual(surya_summary["kpis"], surya["kpis"])
+
+        ranged_all = dashboard_service.get_dashboard({
+            "hospital": "All Hospitals",
+            "startDate": "2025-01-08",
+            "endDate": "2025-01-10",
+        })
+        self.assertTrue(ranged_all["hasData"])
+        ranged_surya = dashboard_service.get_dashboard({
+            "hospital": "Surya Hospital",
+            "startDate": "2025-01-08",
+            "endDate": "2025-01-10",
+        })
+        ranged_summaries = dashboard_service.get_dashboard_hospital_kpis({
+            "hospital": "All Hospitals",
+            "startDate": "2025-01-08",
+            "endDate": "2025-01-10",
+        })
+        ranged_summary = next(
+            item for item in ranged_summaries["hospitalKpis"]
+            if item["dataset"]["hospital_name"] == "Surya Hospital"
+        )
+        self.assertEqual(ranged_summary["kpis"], ranged_surya["kpis"])
+
     def test_dashboard_handles_reports_without_optional_financial_columns(self):
         incomplete_report = pd.DataFrame([{
             "DOA": "05/01/2025",
@@ -158,13 +197,13 @@ class WebDashboardServiceTests(unittest.TestCase):
         }])
         database.save_hospital_data(
             incomplete_report,
-            "NIMMS Hospital",
+            "NIMMS Multi Super Speciality Hospital",
             "nimms-incomplete.xlsx",
             b"nimms-incomplete",
         )
 
         dashboard = dashboard_service.get_dashboard(
-            {"hospital": "NIMMS Hospital"}
+            {"hospital": "NIMMS Multi Super Speciality Hospital"}
         )
 
         self.assertTrue(dashboard["hasData"])
@@ -353,21 +392,21 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertEqual(result["kpis"]["averageRevenuePerPatient"], 1200)
         self.assertEqual(result["kpis"]["averageLengthOfStay"], 3)
         self.assertEqual(result["kpis"]["revenuePerBedDay"], 400)
-        self.assertAlmostEqual(result["kpis"]["occupancy"], 12 / (182 * 31) * 100)
+        self.assertAlmostEqual(result["kpis"]["occupancy"], 12 / (100 * 31) * 100)
         self.assertTrue(result["capacityAvailable"])
-        self.assertEqual(result["bedCapacity"], 182)
+        self.assertEqual(result["bedCapacity"], 100)
         category_kpis = {
             item["roomCategory"]: item for item in result["categoryKpis"]
         }
         self.assertEqual(set(category_kpis), {"General Ward", "Private Ward"})
         general_ward = category_kpis["General Ward"]
-        self.assertEqual(general_ward["bedCapacity"], 67)
+        self.assertEqual(general_ward["bedCapacity"], 49)
         self.assertAlmostEqual(
-            general_ward["bedAllocationPercentage"], 67 / 182 * 100
+            general_ward["bedAllocationPercentage"], 49 / 100 * 100
         )
-        self.assertAlmostEqual(general_ward["occupancy"], 7 / (67 * 31) * 100)
+        self.assertAlmostEqual(general_ward["occupancy"], 7 / (49 * 31) * 100)
         self.assertAlmostEqual(
-            general_ward["occupancyContribution"], 7 / (182 * 31) * 100
+            general_ward["occupancyContribution"], 7 / (100 * 31) * 100
         )
         self.assertEqual(general_ward["bedDays"], 7)
         self.assertEqual(general_ward["patients"], 3)
@@ -376,13 +415,13 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertEqual(general_ward["totalRevenue"], 1800)
         self.assertAlmostEqual(general_ward["perDayPatientCharge"], 1800 / 7)
         private_ward = category_kpis["Private Ward"]
-        self.assertEqual(private_ward["bedCapacity"], 23)
+        self.assertEqual(private_ward["bedCapacity"], 10)
         self.assertAlmostEqual(
-            private_ward["bedAllocationPercentage"], 23 / 182 * 100
+            private_ward["bedAllocationPercentage"], 10 / 100 * 100
         )
-        self.assertAlmostEqual(private_ward["occupancy"], 5 / (23 * 31) * 100)
+        self.assertAlmostEqual(private_ward["occupancy"], 5 / (10 * 31) * 100)
         self.assertAlmostEqual(
-            private_ward["occupancyContribution"], 5 / (182 * 31) * 100
+            private_ward["occupancyContribution"], 5 / (100 * 31) * 100
         )
         self.assertAlmostEqual(
             sum(item["occupancyContribution"] for item in category_kpis.values()),
@@ -407,7 +446,7 @@ class WebDashboardServiceTests(unittest.TestCase):
             [
                 {
                     "roomCategory": "General Ward",
-                    "rows": [{"label": "Medicine Team", "value": 3}],
+                    "rows": [{"label": "Medicine", "value": 3}],
                 },
                 {
                     "roomCategory": "Private Ward",
@@ -420,7 +459,7 @@ class WebDashboardServiceTests(unittest.TestCase):
             [
                 {
                     "roomCategory": "General Ward",
-                    "rows": [{"label": "Medicine Team", "value": 3}],
+                    "rows": [{"label": "Medicine", "value": 3}],
                 },
                 {
                     "roomCategory": "Private Ward",
@@ -429,7 +468,7 @@ class WebDashboardServiceTests(unittest.TestCase):
             ],
         )
         self.assertIn(
-            {"label": "Medicine Team · General Ward", "value": 3},
+            {"label": "Medicine · General Ward", "value": 3},
             result["charts"]["patientsByDepartmentRoomCategory"],
         )
         self.assertIn(
@@ -478,19 +517,74 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertEqual(result["kpis"]["patients"], 4)
         self.assertEqual(result["categoryKpis"][0]["patients"], 4)
 
+    def test_surya_mother_side_rows_are_reclassified_as_general_ward(self):
+        surya_rows = pd.DataFrame([
+            {
+                "DOA": "2025-05-01", "DOD": "2025-05-01",
+                "Type": "Discharge", "UHID": "SURYA-GENERAL",
+                "Room Category": "General Ward", "Bed Days": 1,
+                "Service Final Amount": 100,
+            },
+            {
+                "DOA": "2025-05-01", "DOD": "2025-05-01",
+                "Type": "Discharge", "UHID": "SURYA-MOTHER",
+                "Room Category": "Mother Side", "Bed Days": 2,
+                "Service Final Amount": 200,
+            },
+        ])
+        nimms_rows = pd.DataFrame([
+            {
+                "DOA": "2025-05-01", "DOD": "2025-05-01",
+                "Type": "Discharge", "UHID": "NIMMS-MOTHER",
+                "Room Category": "Mother Side", "Bed Days": 1,
+                "Service Final Amount": 100,
+            },
+        ])
+        database.save_hospital_data(
+            surya_rows, "Surya Hospital", "surya-mother-side.xlsx",
+            b"surya-mother-side",
+        )
+        database.save_hospital_data(
+            nimms_rows, "NIMMS Multi Super Speciality Hospital", "nimms-mother-side.xlsx",
+            b"nimms-mother-side",
+        )
+
+        surya = dashboard_service.get_room_category_dashboard({
+            "hospital": "Surya Hospital",
+            "startDate": "2025-05-01",
+            "endDate": "2025-05-01",
+        })
+        nimms = dashboard_service.get_room_category_dashboard({
+            "hospital": "NIMMS Multi Super Speciality Hospital",
+            "startDate": "2025-05-01",
+            "endDate": "2025-05-01",
+        })
+        all_hospitals = dashboard_service.get_room_category_dashboard({
+            "hospital": "All Hospitals",
+            "startDate": "2025-05-01",
+            "endDate": "2025-05-01",
+        })
+
+        self.assertEqual(surya["roomCategories"], ["General Ward"])
+        self.assertEqual(surya["categoryKpis"][0]["patients"], 2)
+        self.assertEqual(surya["categoryKpis"][0]["bedDays"], 3)
+        self.assertEqual(nimms["roomCategories"], ["Mother Side"])
+        all_categories = {
+            item["roomCategory"]: item["patients"]
+            for item in all_hospitals["categoryKpis"]
+        }
+        self.assertEqual(all_categories, {"General Ward": 2, "Mother Side": 1})
+
     def test_room_category_occupancy_uses_configured_surya_beds(self):
         capacities = {
-            "Emergency": 16,
-            "General Ward": 67,
-            "ICU": 26,
-            "Semi Private": 25,
-            "Private": 23,
-            "Mother Side": 2,
-            "NICU": 11,
-            "Pre-Post Ward": 2,
-            "HDU": 5,
-            "PICU": 3,
-            "DAYLASIS Room": 2,
+            "General Ward": 49,
+            "Private": 10,
+            "Semi Private": 6,
+            "ICU": 18,
+            "PICU": 4,
+            "NICU": 7,
+            "Pre-Post Ward": 5,
+            "Dialysis": 1,
         }
         rows = pd.DataFrame([
             {
@@ -520,7 +614,7 @@ class WebDashboardServiceTests(unittest.TestCase):
             for item in result["categoryKpis"]
         }
         self.assertEqual(actual, capacities)
-        self.assertEqual(sum(actual.values()), 182)
+        self.assertEqual(sum(actual.values()), 100)
         self.assertAlmostEqual(
             sum(item["bedAllocationPercentage"] for item in result["categoryKpis"]),
             100,
@@ -545,24 +639,24 @@ class WebDashboardServiceTests(unittest.TestCase):
             dashboard_service._room_category_bed_capacity(
                 "All Hospitals", "General Ward"
             ),
-            105,
+            87,
         )
         self.assertEqual(
             dashboard_service._room_category_bed_capacity(
                 "All Hospitals", "Private Ward"
             ),
-            45,
+            32,
         )
         self.assertAlmostEqual(
             all_hospitals["kpis"]["occupancy"],
-            len(capacities) / 333 * 100,
+            len(capacities) / 301 * 100,
         )
         for item in all_hospitals["categoryKpis"]:
             self.assertIsNotNone(item["occupancy"])
 
     def test_room_category_occupancy_uses_nimms_and_vedansh_beds(self):
         hospital_capacities = {
-            "NIMMS Hospital": {
+            "NIMMS Multi Super Speciality Hospital": {
                 "General Ward": 18,
                 "Private Room": 8,
                 "Semi Private": 8,
@@ -698,14 +792,14 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertIn("occupancy", result["kpis"])
         self.assertGreaterEqual(result["kpis"]["occupancy"], 0)
 
-    def test_dashboard_occupancy_uses_182_surya_beds(self):
+    def test_dashboard_occupancy_uses_100_surya_beds(self):
         metrics = backend.calculate_dashboard_metrics(
             pd.DataFrame([{
                 "Type": "Discharge",
                 "Service Final Amount": 0,
                 "Cash Due": 0,
                 "Credit Due": 0,
-                "Bed Days": 182,
+                "Bed Days": 100,
             }]),
             "Surya Hospital",
             "2025-01-01",
@@ -716,12 +810,13 @@ class WebDashboardServiceTests(unittest.TestCase):
 
     def test_dashboard_occupancy_uses_each_hospitals_configured_total_beds(self):
         for hospital, bed_count in (
-            ("NIMMS Hospital", 61),
-            ("NIMMS Hospital Haldoni", 61),
-            ("NIMMS Hospital (Haldoni)", 61),
+            ("NIMMS Multi Super Speciality Hospital", 61),
+            ("NIMMS Multi Super Speciality Hospital Haldoni", 61),
+            ("NIMMS Multi Super Speciality Hospital (Haldoni)", 61),
+            ("NIMMS Dadri", 50),
             ("Vedansh Hospital", 90),
             ("Vedansh Hospital (Dadri)", 90),
-            ("All Hospitals", 333),
+            ("All Hospitals", 301),
         ):
             with self.subTest(hospital=hospital):
                 metrics = backend.calculate_dashboard_metrics(
@@ -834,13 +929,13 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertEqual(result["charts"]["totals"]["opdDoctors"]["value"], 1)
         self.assertEqual(
             result["charts"]["opdDepartments"],
-            [{"label": "Medicine Team", "value": 1}],
+            [{"label": "Medicine", "value": 1}],
         )
         self.assertEqual(
             result["charts"]["totals"]["opdDepartments"]["value"],
             1,
         )
-        self.assertEqual(result["charts"]["insights"]["department"], "Medicine Team")
+        self.assertEqual(result["charts"]["insights"]["department"], "Medicine")
         self.assertEqual(
             [item["label"] for item in result["charts"]["insights"]["items"]],
             [
@@ -951,7 +1046,7 @@ class WebDashboardServiceTests(unittest.TestCase):
 
         self.assertEqual(
             result["charts"]["opdDepartments"],
-            [{"label": "Medicine Team", "value": 1}],
+            [{"label": "Medicine", "value": 1}],
         )
         self.assertEqual(
             result["charts"]["totals"]["opdDepartments"]["value"],
@@ -1243,7 +1338,7 @@ class WebDashboardServiceTests(unittest.TestCase):
             frame["Revenue"].sum(),
         )
 
-    def test_hospital_medicine_aliases_merge_in_dashboard_and_comparison(self):
+    def test_global_department_aliases_merge_in_dashboard_and_comparison(self):
         additions = pd.DataFrame([
             {
                 "DOA": "12/01/2025", "DOD": "12/01/2025", "Month": "January",
@@ -1284,7 +1379,7 @@ class WebDashboardServiceTests(unittest.TestCase):
         })
         medicine = next(
             row for row in comparison["departments"]
-            if row["Department"] == "Medicine Team"
+            if row["Department"] == "Medicine"
         )
         self.assertEqual(
             [medicine[label] for label in comparison["labels"]],
@@ -1292,12 +1387,12 @@ class WebDashboardServiceTests(unittest.TestCase):
         )
         total_revenue = next(
             row for row in comparison["moverData"]["totalRevenue"]["departments"]
-            if row["name"] == "Medicine Team"
+            if row["name"] == "Medicine"
         )
         self.assertEqual(total_revenue["values"], [1800, 0])
         self.assertFalse(any(
             row["Department"] in {
-                "Medicine", "Medicine (Unit-1)", "Medicine (Unit-2)",
+                "Medicine Team", "Medicine (Unit-1)", "Medicine (Unit-2)",
                 "Medicine (Unit 2)",
             }
             for row in comparison["departments"]
@@ -1306,24 +1401,48 @@ class WebDashboardServiceTests(unittest.TestCase):
         dashboard = dashboard_service.get_dashboard({"hospital": "Surya Hospital"})
         dashboard_medicine = next(
             row for row in dashboard["charts"]["ipdRevenueDepartments"]
-            if row["label"] == "Medicine Team"
+            if row["label"] == "Medicine"
         )
         self.assertEqual(dashboard_medicine["value"], 1500)
 
         preference_frame = pd.DataFrame([
             {"hospital_name": "Surya Hospital", "Dept. Name": "Medicine (Unit 1)"},
-            {"hospital_name": "NIMMS Hospital", "Dept. Name": "Medicine (Unit 1)"},
-            {"hospital_name": "NIMMS Hospital", "Dept. Name": "Medicine"},
+            {"hospital_name": "NIMMS Multi Super Speciality Hospital", "Dept. Name": "Medicine (Unit 1)"},
+            {"hospital_name": "NIMMS Multi Super Speciality Hospital", "Dept. Name": "Medicine"},
             {"hospital_name": None, "Dept. Name": "medicine ( Unit_1 )"},
+            {"hospital_name": "Vedansh Hospital", "Dept. Name": "Gyaencologist"},
+            {"hospital_name": "Surya Hospital", "Dept. Name": "Obs & Gyne Team"},
+            {"hospital_name": "NIMMS Dadri", "Dept. Name": "Neuro"},
+            {"hospital_name": "Vedansh Hospital", "Dept. Name": "Neurosurgeon"},
+            {"hospital_name": "Vedansh Hospital", "Dept. Name": "No Department"},
+            {"hospital_name": "Surya Hospital", "Dept. Name": None},
+            {"hospital_name": "Vedansh Hospital", "Dept. Name": "General Surgeon"},
+            {"hospital_name": "NIMMS Multi Super Speciality Hospital", "Dept. Name": "Surgeon"},
+            {"hospital_name": "Surya Hospital", "Dept. Name": "Urologist"},
+            {"hospital_name": "NIMMS Dadri", "Dept. Name": "Pediatric"},
+            {"hospital_name": "Surya Hospital", "Dept. Name": "Ortho"},
+            {"hospital_name": "Vedansh Hospital", "Dept. Name": "Orthopedic Team"},
+            {"hospital_name": "Surya Hospital", "Dept. Name": "Neurosurgery"},
+            {"hospital_name": "NIMMS Dadri", "Dept. Name": "Emergancy"},
         ])
         normalized = hospital_preferences.apply_hospital_preferences(
             preference_frame, "Surya Hospital"
         )
+        normalized_departments = normalized["Dept. Name"].tolist()
         self.assertEqual(
-            normalized["Dept. Name"].tolist(),
+            normalized_departments[:9],
             [
-                "Medicine Team", "Medicine (Unit 1)", "Medicine Team",
-                "Medicine Team",
+                "Medicine", "Medicine", "Medicine", "Medicine",
+                "Obstetrics and Gynaecology", "Obstetrics and Gynaecology",
+                "Neurology", "Neuro Surgery", "Emergency",
+            ],
+        )
+        self.assertTrue(pd.isna(normalized_departments[9]))
+        self.assertEqual(
+            normalized_departments[10:],
+            [
+                "General Surgery", "General Surgery", "Urology", "Pediatrics",
+                "Orthopedics", "Orthopedics", "Neuro Surgery", "Emergency",
             ],
         )
 
@@ -1344,11 +1463,11 @@ class WebDashboardServiceTests(unittest.TestCase):
             for department, amount, day in values
         ])
         database.save_hospital_data(
-            nimms_rows, "NIMMS Hospital", "nimms-medicine-units.xlsx",
+            nimms_rows, "NIMMS Multi Super Speciality Hospital", "nimms-medicine-units.xlsx",
             b"nimms-medicine-units",
         )
         nimms_comparison = dashboard_service.get_comparison({
-            "hospital": "NIMMS Hospital",
+            "hospital": "NIMMS Multi Super Speciality Hospital",
             "filters": {
                 "compareBy": "Year", "year1": "2024", "year2": "2025",
                 "month": "All Months",
@@ -1356,7 +1475,7 @@ class WebDashboardServiceTests(unittest.TestCase):
         })
         nimms_medicine = next(
             row for row in nimms_comparison["departments"]
-            if row["Department"] == "Medicine Team"
+            if row["Department"] == "Medicine"
         )
         self.assertEqual(
             [nimms_medicine[label] for label in nimms_comparison["labels"]],
@@ -1368,11 +1487,113 @@ class WebDashboardServiceTests(unittest.TestCase):
         )
 
         nimms_dashboard = dashboard_service.get_dashboard({
-            "hospital": "NIMMS Hospital",
+            "hospital": "NIMMS Multi Super Speciality Hospital",
         })
         self.assertEqual(
             nimms_dashboard["charts"]["ipdRevenueDepartments"],
-            [{"label": "Medicine Team", "value": 1000}],
+            [{"label": "Medicine", "value": 1000}],
+        )
+
+    def test_case_and_spelling_variants_merge_in_comparison(self):
+        department_rows = pd.DataFrame([
+            {
+                "DOA": "10/01/2025", "DOD": "10/01/2025", "Month": "January",
+                "Dept. Name": department, "Doctor Name": "Dr A",
+                "Panel Name": "Panel A", "Type": "Discharge",
+                "Service Type": "Consultation", "Service Name": "Consultation",
+                "Service Final Amount": amount, "Cash Due": 0, "Credit Due": 0,
+                "Bed Days": 1, "UHID": f"Department-{index}",
+            }
+            for index, (department, amount) in enumerate([
+                ("Cardiology", 100),
+                ("CARDIOLOGY", 200),
+                ("Cardiologist", 300),
+                ("Cardiology Non -Invasive", 40),
+                ("Cardiology Non Invasive Cardiology", 60),
+                ("Gastroenterology", 70),
+                ("gastroenterology", 80),
+            ])
+        ])
+        database.save_hospital_data(
+            department_rows, "Surya Hospital", "department-variants.xlsx",
+            b"department-variants",
+        )
+
+        comparison = dashboard_service.get_comparison({
+            "hospital": "Surya Hospital",
+            "filters": {
+                "compareBy": "Year", "year1": "2024", "year2": "2025",
+                "month": "All Months",
+            },
+        })
+
+        for department, expected in (
+            ("Cardiology", [600, 0]),
+            ("Non-Invasive Cardiology", [100, 0]),
+            ("Gastroenterology", [150, 0]),
+        ):
+            with self.subTest(department=department):
+                matches = [
+                    row for row in comparison["departments"]
+                    if row["Department"] == department
+                ]
+                self.assertEqual(len(matches), 1)
+                self.assertEqual(
+                    [matches[0][label] for label in comparison["labels"]],
+                    expected,
+                )
+
+    def test_other_existing_department_variants_use_common_names(self):
+        departments = [
+            "Causality",
+            "dentel",
+            "Dentist",
+            "MEDICAL ONCOLOGY",
+            "Medicine Oncology",
+            "OPTHALMOLOGY",
+            "Ophthalmologist",
+            "Paediatric Cardiology",
+            "Pediatric Cardiology (Non-invasive)",
+            "Paediatric Surgery",
+            "Pediatrics Surgery",
+            "Pediatrics ortho",
+            "Surgical Gastrology",
+            "SURGICAL ONCOLOGY",
+            "Pulmonary",
+            "Respiratory medicine",
+            "Psychiatrist",
+            "Oral Surgeon",
+            "E.N.T.",
+            "PICU",
+        ]
+        normalized = hospital_preferences.apply_hospital_preferences(
+            pd.DataFrame({"Dept. Name": departments})
+        )
+
+        self.assertEqual(
+            normalized["Dept. Name"].tolist(),
+            [
+                "Emergency",
+                "Dentistry",
+                "Dentistry",
+                "Medical Oncology",
+                "Medical Oncology",
+                "Ophthalmology",
+                "Ophthalmology",
+                "Pediatric Cardiology",
+                "Pediatric Cardiology",
+                "Pediatric Surgery",
+                "Pediatric Surgery",
+                "Pediatric Orthopedics",
+                "Surgical Gastroenterology",
+                "Surgical Oncology",
+                "Pulmonology",
+                "Pulmonology",
+                "Psychiatry",
+                "Oral and Maxillofacial Surgery",
+                "ENT",
+                "PICU",
+            ],
         )
 
     def test_dashboard_opd_gross_and_discount_kpis_use_filtered_opd_rows(self):
@@ -1421,7 +1642,7 @@ class WebDashboardServiceTests(unittest.TestCase):
             },
         ])
         database.save_hospital_data(
-            nimms_rows, "NIMMS Hospital", "nimms-opd-services.xlsx",
+            nimms_rows, "NIMMS Multi Super Speciality Hospital", "nimms-opd-services.xlsx",
             b"nimms-opd-services",
         )
 
@@ -1574,14 +1795,15 @@ class WebDashboardServiceTests(unittest.TestCase):
                 "endDate": "2025-01-31",
             })
 
-    def test_opd_services_ignores_implausible_dates_when_setting_range(self):
+    def test_opd_services_keeps_all_rows_but_limits_picker_dates(self):
         today = pd.Timestamp.today().normalize()
         valid_date = (today - pd.Timedelta(days=10)).strftime("%Y-%m-%d")
+        old_date = "1900-03-23"
         future_date = (today + pd.Timedelta(days=800)).strftime("%Y-%m-%d")
         database.save_hospital_data(
             pd.DataFrame([
                 {
-                    "DOA": "1900-03-23", "Type": "OPD",
+                    "DOA": old_date, "Type": "OPD",
                     "Service Final Amount": 1000, "UHID": "OLD",
                 },
                 {
@@ -1592,22 +1814,49 @@ class WebDashboardServiceTests(unittest.TestCase):
                     "DOA": future_date, "Type": "OPD",
                     "Service Final Amount": 999999, "UHID": "FUTURE",
                 },
+                {
+                    "Type": "OPD",
+                    "Service Final Amount": 50, "UHID": "UNDATED",
+                },
             ]),
-            "NIMMS Hospital",
+            "NIMMS Multi Super Speciality Hospital",
             "nimms-opd-invalid-dates.xlsx",
             b"nimms-opd-invalid-dates",
         )
 
         result = dashboard_service.get_opd_services({
-            "hospital": "NIMMS Hospital",
+            "hospital": "NIMMS Multi Super Speciality Hospital",
         })
 
         self.assertEqual(result["dateRange"], {
             "start": valid_date,
             "end": valid_date,
         })
-        self.assertEqual(result["recordCount"], 1)
-        self.assertEqual(result["kpis"]["opdRevenue"], 100)
+        self.assertEqual(result["recordCount"], 4)
+        self.assertEqual(result["kpis"]["opdRevenue"], 1001149)
+
+        filtered = dashboard_service.get_opd_services({
+            "hospital": "NIMMS Multi Super Speciality Hospital",
+            "startDate": valid_date,
+            "endDate": valid_date,
+        })
+        self.assertEqual(filtered["recordCount"], 1)
+        self.assertEqual(filtered["kpis"]["opdRevenue"], 100)
+
+        offline = dashboard_service.get_opd_services({
+            "hospital": "All Hospitals",
+            "includeRecords": "true",
+        })
+        records_by_amount = {
+            row["amount"]: row["date"]
+            for row in offline["offlineRecords"]
+            if row["hospital"] == "NIMMS Multi Super Speciality Hospital"
+        }
+        self.assertEqual(len(records_by_amount), 4)
+        self.assertEqual(records_by_amount[1000], old_date)
+        self.assertEqual(records_by_amount[100], valid_date)
+        self.assertEqual(records_by_amount[999999], future_date)
+        self.assertEqual(records_by_amount[50], "")
 
     def test_overview_target_chart_scales_with_year_month_and_period_filters(self):
         monthly_target = backend.monthly_revenue_target("Surya Hospital")
@@ -1665,8 +1914,8 @@ class WebDashboardServiceTests(unittest.TestCase):
 
         for hospital, monthly_target in (
             ("Surya Hospital", 50_000_000),
-            ("NIMMS Hospital", 25_500_000),
-            ("Vedansh Hospital", 10_000_000),
+            ("NIMMS Multi Super Speciality Hospital", 25_500_000),
+            ("Vedansh Hospital", 5_000_000),
         ):
             if hospital != "Surya Hospital":
                 database.save_hospital_data(
@@ -1712,16 +1961,47 @@ class WebDashboardServiceTests(unittest.TestCase):
 
     def test_monthly_revenue_targets_are_fixed_per_hospital(self):
         self.assertEqual(
-            backend.monthly_revenue_target("NIMMS Hospital"), 25_500_000
+            backend.monthly_revenue_target("NIMMS Multi Super Speciality Hospital"), 25_500_000
         )
         self.assertEqual(
             backend.monthly_revenue_target("Surya Hospital"), 50_000_000
         )
         self.assertEqual(
-            backend.monthly_revenue_target("Vedansh Hospital"), 10_000_000
+            backend.monthly_revenue_target("Vedansh Hospital"), 5_000_000
+        )
+        self.assertEqual(
+            backend.monthly_revenue_target("NIMMS Dadri"), 5_000_000
         )
         self.assertEqual(
             backend.monthly_revenue_target("All Hospitals"), 85_500_000
+        )
+
+    def test_nimms_dadri_dashboard_uses_fifty_lakh_monthly_target(self):
+        database.save_hospital_data(pd.DataFrame([
+            {
+                "DOA": "2026-04-01", "DOD": None, "Type": "Admission",
+                "UHID": "DADRI-1",
+            },
+            {
+                "DOA": "2026-04-01", "DOD": "2026-04-30", "Type": "Discharge",
+                "UHID": "DADRI-1", "Service Final Amount": 1000, "Bed Days": 29,
+            },
+        ]), "NIMMS Dadri", "dadri-april.xlsx", b"dadri-april")
+
+        result = dashboard_service.get_dashboard({
+            "hospital": "NIMMS Dadri",
+            "startDate": "2026-04-01",
+            "endDate": "2026-04-30",
+        })
+
+        self.assertEqual(result["kpis"]["target"], 5_000_000)
+        self.assertEqual(
+            result["charts"]["totals"]["targetProgress"]["monthlyTarget"],
+            5_000_000,
+        )
+        self.assertAlmostEqual(
+            result["charts"]["totals"]["targetProgress"]["target"],
+            5_000_000,
         )
 
     def test_three_year_nimms_full_range_target_uses_three_calendar_years(self):
@@ -1731,13 +2011,13 @@ class WebDashboardServiceTests(unittest.TestCase):
             rows["DOD"] = rows["DOD"].fillna("").str.replace("2025", str(year))
             database.save_hospital_data(
                 rows,
-                "NIMMS Hospital",
+                "NIMMS Multi Super Speciality Hospital",
                 f"nimms-{year}.xlsx",
                 f"nimms-{year}".encode(),
             )
 
         result = dashboard_service.get_dashboard({
-            "hospital": "NIMMS Hospital",
+            "hospital": "NIMMS Multi Super Speciality Hospital",
         })
         target = result["charts"]["totals"]["targetProgress"]
 
@@ -1842,7 +2122,7 @@ class WebDashboardServiceTests(unittest.TestCase):
             "Bed Days": 1, "UHID": "OTHER",
         }])
         database.save_hospital_data(
-            other_hospital, "NIMMS Hospital", "nimms-2024.xlsx", b"nimms-2024"
+            other_hospital, "NIMMS Multi Super Speciality Hospital", "nimms-2024.xlsx", b"nimms-2024"
         )
 
         result = prediction_service.get_prediction({
@@ -1891,7 +2171,7 @@ class WebDashboardServiceTests(unittest.TestCase):
             "UHID": f"U{index}",
         } for index, date in enumerate(dates)]
         database.save_hospital_data(
-            pd.DataFrame(rows), "NIMMS Hospital", "nimms-future-date.xlsx", b"future-date"
+            pd.DataFrame(rows), "NIMMS Multi Super Speciality Hospital", "nimms-future-date.xlsx", b"future-date"
         )
 
         with patch(
@@ -1899,7 +2179,7 @@ class WebDashboardServiceTests(unittest.TestCase):
             return_value=pd.Timestamp("2026-11-13"),
         ):
             result = prediction_service.get_prediction({
-                "hospital": "NIMMS Hospital",
+                "hospital": "NIMMS Multi Super Speciality Hospital",
                 "filters": {"horizon": "6"},
             })
 
@@ -1926,7 +2206,9 @@ class WebDashboardServiceTests(unittest.TestCase):
                 "Credit Due": 0,
             },
         ])
-        result = backend.insights(rows, monthly_target=3100)
+        result = backend.insights(
+            rows, monthly_target=3100, currency_unit="rupees",
+        )
         insights_by_label = {item["label"]: item["value"] for item in result["items"]}
 
         self.assertEqual(len(result["items"]), 10)
@@ -1934,23 +2216,23 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertEqual(insights_by_label["Revenue from IPD vs OPD"], "IPD 71% · OPD 29%")
         self.assertEqual(
             insights_by_label["Top earning department"],
-            "Medicine · ₹0.0001000 Cr (100% of IPD revenue)",
+            "Medicine · ₹1,000 (100% of IPD revenue)",
         )
         self.assertEqual(
             insights_by_label["Credit due pending"],
-            "₹0.0000200 Cr (17% of IPD billing)",
+            "₹200 (17% of IPD billing)",
         )
         self.assertEqual(
             insights_by_label["OPD, emergency & daycare gross amount"],
-            "₹0.0000500 Cr",
+            "₹500",
         )
         self.assertEqual(
             insights_by_label["OPD, emergency & daycare final amount"],
-            "₹0.0000400 Cr (80% of gross)",
+            "₹400 (80% of gross)",
         )
         self.assertEqual(
             insights_by_label["OPD, emergency & daycare discount / concession"],
-            "₹0.0000100 Cr (20% of gross)",
+            "₹100 (20% of gross)",
         )
 
     def test_revenue_insights_read_gross_amount_aliases(self):
@@ -1975,24 +2257,24 @@ class WebDashboardServiceTests(unittest.TestCase):
                 ])
                 insights_by_label = {
                     item["label"]: item["value"]
-                    for item in backend.insights(rows)["items"]
+                    for item in backend.insights(rows, currency_unit="rupees")["items"]
                 }
 
                 self.assertEqual(
                     insights_by_label["Credit due pending"],
-                    "₹0.0000200 Cr (17% of IPD billing)",
+                    "₹200 (17% of IPD billing)",
                 )
                 self.assertEqual(
                     insights_by_label["OPD, emergency & daycare gross amount"],
-                    "₹0.0000800 Cr",
+                    "₹800",
                 )
                 self.assertEqual(
                     insights_by_label["OPD, emergency & daycare final amount"],
-                    "₹0.0000600 Cr (75% of gross)",
+                    "₹600 (75% of gross)",
                 )
                 self.assertEqual(
                     insights_by_label["OPD, emergency & daycare discount / concession"],
-                    "₹0.0000200 Cr (25% of gross)",
+                    "₹200 (25% of gross)",
                 )
 
     def test_comparison_returns_period_kpis_and_department_rows(self):
@@ -2028,6 +2310,262 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertEqual(result["summary"]["periodDays"], [365, 365])
         self.assertEqual(result["summary"]["totalRevenue"], [1250, 2500])
         self.assertEqual(result["summary"]["ipdRevenue"], [1000, 2000])
+
+    def test_tpa_panel_comparison_includes_original_panel_details(self):
+        source_rows = pd.DataFrame([
+            {
+                "DOA": "05/01/2025", "DOD": "08/01/2025", "Month": "January",
+                "Dept. Name": "Medicine", "Doctor Name": "Dr A",
+                "Panel Name": "TPA", "Source Panel Name": "Bajaj Allianz",
+                "Type": "Discharge", "Service Final Amount": 1200,
+                "Settlement Amount Received": 900, "Cash Due": 50,
+                "Credit Due": 250, "Bed Days": 3, "UHID": "TPA-2025",
+            },
+            {
+                "DOA": "05/01/2026", "DOD": "08/01/2026", "Month": "January",
+                "Dept. Name": "Surgery", "Doctor Name": "Dr B",
+                "Panel Name": "TPA", "Source Panel Name": "United India",
+                "Type": "Discharge", "Service Final Amount": 2400,
+                "Settlement Amount Received": 1800, "Cash Due": 100,
+                "Credit Due": 500, "Bed Days": 3, "UHID": "TPA-2026",
+            },
+            {
+                "DOA": "05/01/2025", "DOD": "08/01/2025", "Month": "January",
+                "Dept. Name": "Medicine", "Doctor Name": "Dr A",
+                "Panel Name": "Ayushman", "Source Panel Name": "Ayushman Bharat",
+                "Type": "Discharge", "Service Final Amount": 600,
+                "Settlement Amount Received": 500, "Cash Due": 0,
+                "Credit Due": 100, "Bed Days": 3, "UHID": "AYUSH-2025",
+            },
+            {
+                "DOA": "05/01/2025", "DOD": "08/01/2025", "Month": "January",
+                "Dept. Name": "Medicine", "Doctor Name": "Dr A",
+                "Panel Name": "Ayushman", "Source Panel Name": "Ayushman State Scheme",
+                "Type": "Discharge", "Service Final Amount": 400,
+                "Settlement Amount Received": 350, "Cash Due": 0,
+                "Credit Due": 50, "Bed Days": 3, "UHID": "AYUSH-2025-2",
+            },
+            {
+                "DOA": "06/01/2025", "DOD": None, "Month": "January",
+                "Dept. Name": "Medicine", "Doctor Name": "Dr A",
+                "Panel Name": "TPA", "Source Panel Name": "Bajaj Allianz",
+                "Type": "Admission", "Service Final Amount": 0,
+                "Cash Due": 0, "Credit Due": 0, "Bed Days": 0,
+                "UHID": "TPA-ADMISSION-2025",
+            },
+            {
+                "DOA": "07/01/2025", "DOD": "07/01/2025", "Month": "January",
+                "Dept. Name": "Medicine", "Doctor Name": "Dr A",
+                "Panel Name": "TPA", "Source Panel Name": "Bajaj Allianz",
+                "Type": "OPD", "Service Type": "Consultation",
+                "Service Name": "Consultation", "Service Final Amount": 300,
+                "Cash Due": 0, "Credit Due": 0, "Bed Days": 0,
+                "UHID": "TPA-CONSULTATION-2025",
+            },
+            {
+                "DOA": "07/01/2026", "DOD": "07/01/2026", "Month": "January",
+                "Dept. Name": "Surgery", "Doctor Name": "Dr B",
+                "Panel Name": "TPA", "Source Panel Name": "United India",
+                "Type": "OPD", "Service Type": "Laboratory",
+                "Service Name": "Blood Test", "Service Final Amount": 400,
+                "Cash Due": 0, "Credit Due": 0, "Bed Days": 0,
+                "UHID": "TPA-SERVICE-2026",
+            },
+        ])
+        database.save_hospital_data(
+            source_rows, "Surya Hospital", "tpa-panel-details.xlsx",
+            b"tpa-panel-details",
+        )
+
+        result = dashboard_service.get_comparison({
+            "hospital": "Surya Hospital",
+            "filters": {
+                "compareBy": "Year", "year1": "2024", "year2": "2025",
+                "month": "All Months",
+            },
+        })
+
+        tpa = next(
+            row for row in result["moverData"]["ipdRevenue"]["panels"]
+            if row["name"] == "TPA"
+        )
+        self.assertEqual(
+            [detail["name"] for detail in tpa["details"]],
+            ["Bajaj Allianz", "United India"],
+        )
+        self.assertEqual(
+            [detail["values"][0]["IPD revenue"] for detail in tpa["details"]],
+            [1200, 0],
+        )
+        self.assertEqual(
+            [detail["values"][1]["IPD revenue"] for detail in tpa["details"]],
+            [0, 2400],
+        )
+        bajaj = next(
+            detail for detail in tpa["details"]
+            if detail["name"] == "Bajaj Allianz"
+        )
+        united = next(
+            detail for detail in tpa["details"]
+            if detail["name"] == "United India"
+        )
+        self.assertEqual(bajaj["values"][0]["IPD admissions"], 1)
+        self.assertEqual(bajaj["values"][0]["IPD discharges"], 1)
+        self.assertEqual(bajaj["values"][0]["OPD consultations"], 1)
+        self.assertEqual(bajaj["values"][0]["Total revenue"], 1500)
+        self.assertEqual(united["values"][1]["OPD services"], 1)
+        self.assertEqual(united["values"][1]["Total revenue"], 2800)
+        for metric in (
+            "ipdAdmissions", "ipdDischarges", "opdConsultations",
+            "opdServices", "totalRevenue",
+        ):
+            with self.subTest(metric=metric):
+                category = next(
+                    row for row in result["moverData"][metric]["panels"]
+                    if row["name"] == "TPA"
+                )
+                self.assertEqual(
+                    [detail["name"] for detail in category["details"]],
+                    ["Bajaj Allianz", "United India"],
+                )
+        ayushman = next(
+            row for row in result["moverData"]["ipdRevenue"]["panels"]
+            if row["name"] == "Ayushman"
+        )
+        self.assertEqual(
+            [detail["name"] for detail in ayushman["details"]],
+            ["Ayushman Bharat", "Ayushman State Scheme"],
+        )
+        database.save_hospital_data(
+            pd.DataFrame([{
+                "DOA": "05/01/2025", "DOD": "08/01/2025",
+                "Panel Name": "TPA", "Source Panel Name": "NIMMS Insurance",
+                "Type": "Discharge", "Service Final Amount": 3000,
+                "Cash Due": 0, "Credit Due": 100, "Bed Days": 3,
+                "UHID": "NIMMS-TPA-2025",
+            }]),
+            "NIMMS Multi Super Speciality Hospital",
+            "nimms-tpa-panel-details.xlsx",
+            b"nimms-tpa-panel-details",
+        )
+        database.save_hospital_data(
+            pd.DataFrame([{
+                "DOA": "05/01/2025", "DOD": "08/01/2025",
+                "Panel Name": "CGHS", "Source Panel Name": "CGHS Wellness Centre",
+                "Type": "Discharge", "Service Final Amount": 700,
+                "Cash Due": 0, "Credit Due": 25, "Bed Days": 3,
+                "UHID": "NIMMS-CGHS-2025",
+            }]),
+            "NIMMS Multi Super Speciality Hospital",
+            "nimms-cghs-panel-details.xlsx",
+            b"nimms-cghs-panel-details",
+        )
+
+        all_hospitals = dashboard_service.get_comparison({
+            "hospital": "All Hospitals",
+            "filters": {
+                "compareBy": "Year", "year1": "2024",
+                "month": "All Months",
+            },
+        })
+        all_hospitals_tpa = next(
+            row for row in all_hospitals["moverData"]["ipdRevenue"]["panels"]
+            if row["name"] == "TPA"
+        )
+        self.assertEqual(
+            [detail["name"] for detail in all_hospitals_tpa["details"]],
+            ["Bajaj Allianz", "NIMMS Insurance"],
+        )
+        self.assertEqual(
+            all_hospitals_tpa["details"][0]["values"][1]["IPD revenue"],
+            1200,
+        )
+        self.assertEqual(
+            all_hospitals_tpa["details"][1]["values"][0]["IPD revenue"],
+            3000,
+        )
+        for metric in (
+            "ipdAdmissions", "ipdDischarges", "opdConsultations",
+            "opdServices", "totalRevenue",
+        ):
+            with self.subTest(all_hospitals_metric=metric):
+                category = next(
+                    row for row in all_hospitals["moverData"][metric]["panels"]
+                    if row["name"] == "TPA"
+                )
+                self.assertEqual(
+                    [detail["name"] for detail in category["details"]],
+                    ["Bajaj Allianz", "NIMMS Insurance"],
+                )
+        all_hospitals_ayushman = next(
+            row for row in all_hospitals["moverData"]["ipdRevenue"]["panels"]
+            if row["name"] == "Ayushman"
+        )
+        self.assertEqual(
+            [detail["name"] for detail in all_hospitals_ayushman["details"]],
+            ["Ayushman Bharat", "Ayushman State Scheme"],
+        )
+        all_hospitals_cghs = next(
+            row for row in all_hospitals["moverData"]["ipdRevenue"]["panels"]
+            if row["name"] == "CGHS"
+        )
+        self.assertEqual(
+            [detail["name"] for detail in all_hospitals_cghs["details"]],
+            ["CGHS Wellness Centre"],
+        )
+
+    def test_tpa_comparison_recovers_source_panels_from_saved_raw_reports(self):
+        legacy_rows = pd.DataFrame([
+            {
+                "DOA": "05/01/2025", "DOD": "08/01/2025",
+                "Panel Name": "TPA", "Type": "Discharge",
+                "Service Final Amount": 1000, "Cash Due": 50,
+                "Credit Due": 250, "UHID": "LEGACY-2025",
+            },
+            {
+                "DOA": "05/01/2026", "DOD": "08/01/2026",
+                "Panel Name": "TPA", "Type": "Discharge",
+                "Service Final Amount": 2000, "Cash Due": 100,
+                "Credit Due": 500, "UHID": "LEGACY-2026",
+            },
+        ])
+        database.save_hospital_data(
+            legacy_rows, "Surya Hospital", "legacy-tpa-data.xlsx",
+            b"legacy-tpa-data",
+        )
+        raw_report = (
+            b"File Id,UHID,Patient Name,Doctor Name,Dept. Name,Panel Name,"
+            b"DOA,DOD,Service Gross Amt,Service Final Amt,Cash Due,Credit Due\n"
+            b"R1,U1,Patient One,Dr A,Medicine,Bajaj Allianz,"
+            b"2025-01-05,2025-01-08,1200,1000,50,250\n"
+            b"R2,U2,Patient Two,Dr B,Surgery,United India,"
+            b"2026-01-05,2026-01-08,2400,2000,100,500\n"
+        )
+
+        with patch.object(
+            database,
+            "load_report_uploads",
+            return_value=[{
+                "file_name": "Discharge_legacy.csv",
+                "file_bytes": raw_report,
+            }],
+        ):
+            result = dashboard_service.get_comparison({
+                "hospital": "Surya Hospital",
+                "filters": {
+                    "compareBy": "Year", "year1": "2024", "year2": "2025",
+                    "month": "All Months",
+                },
+            })
+
+        tpa = next(
+            row for row in result["moverData"]["ipdRevenue"]["panels"]
+            if row["name"] == "TPA"
+        )
+        self.assertEqual(
+            [detail["name"] for detail in tpa["details"]],
+            ["Bajaj Allianz", "United India"],
+        )
 
     def test_month_comparison_accepts_multiple_selected_months(self):
         extra_rows = pd.DataFrame([
@@ -2258,7 +2796,7 @@ class WebDashboardServiceTests(unittest.TestCase):
         nimms_rows["Service Final Amount"] *= 2
         nimms_rows["Credit Due"] *= 2
         database.save_hospital_data(
-            nimms_rows, "NIMMS Hospital", "nimms-2025.xlsx", b"nimms-2025"
+            nimms_rows, "NIMMS Multi Super Speciality Hospital", "nimms-2025.xlsx", b"nimms-2025"
         )
 
         result = dashboard_service.get_comparison({
@@ -2270,7 +2808,7 @@ class WebDashboardServiceTests(unittest.TestCase):
             },
         })
 
-        self.assertEqual(result["labels"], ["NIMMS Hospital", "Surya Hospital"])
+        self.assertEqual(result["labels"], ["NIMMS Multi Super Speciality Hospital", "Surya Hospital"])
         self.assertEqual(result["summary"]["totalRevenue"], [2500, 1250])
         self.assertEqual(result["summary"]["ipdRevenue"], [2000, 1000])
         self.assertEqual(result["summary"]["opdRevenue"], [500, 250])
@@ -2391,17 +2929,17 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertEqual(result["summary"]["cashDue"], [200, 100])
         self.assertEqual(result["summary"]["collected"], [700, 1850])
         self.assertEqual(result["summary"]["collectionRate"], [70, 92.5])
-        self.assertEqual(result["departments"][0]["Department"], "Medicine Team")
+        self.assertEqual(result["departments"][0]["Department"], "Medicine")
         self.assertEqual(result["chartTotals"]["ipdRevenueDepartments"], [1000, 2000])
         self.assertEqual(result["chartTotals"]["dischargeDepartments"], [1, 1])
         self.assertEqual(result["chartTotals"]["opdDoctors"], [1, 0])
         medicine_mover = next(
             row for row in result["moverData"]["ipdRevenue"]["departments"]
-            if row["name"] == "Medicine Team"
+            if row["name"] == "Medicine"
         )
         self.assertEqual(medicine_mover["values"], [1000, 0])
         for dimension, name, expected in (
-            ("departments", "Medicine Team", [1250, 0]),
+            ("departments", "Medicine", [1250, 0]),
             ("departments", "Surgery", [0, 2500]),
             ("doctors", "Dr A", [1250, 0]),
             ("doctors", "Dr B", [0, 2500]),
@@ -2416,12 +2954,12 @@ class WebDashboardServiceTests(unittest.TestCase):
                 self.assertEqual(mover["values"], expected)
         medicine_discharge_mover = next(
             row for row in result["moverData"]["ipdDischarges"]["departments"]
-            if row["name"] == "Medicine Team"
+            if row["name"] == "Medicine"
         )
         self.assertEqual(medicine_discharge_mover["values"], [1, 0])
         medicine_consultation_mover = next(
             row for row in result["moverData"]["opdConsultations"]["departments"]
-            if row["name"] == "Medicine Team"
+            if row["name"] == "Medicine"
         )
         self.assertEqual(medicine_consultation_mover["values"], [1, 0])
         medicine_consultation_doctor = next(
@@ -2439,6 +2977,57 @@ class WebDashboardServiceTests(unittest.TestCase):
             },
         )
         self.assertEqual(result["revenueTrend"]["totals"], [1250, 2500])
+
+    def test_opd_services_comparison_counts_service_records_by_panel(self):
+        service_rows = pd.DataFrame([
+            {
+                "DOA": f"10/01/{year}", "DOD": None, "Month": "January",
+                "Dept. Name": "Medicine", "Doctor Name": "Dr A",
+                "Panel Name": "OPD Service Panel", "Type": report_type,
+                "Service Type": service_type, "Service Name": service_name,
+                "Service Final Amount": 100, "Cash Due": 0, "Credit Due": 0,
+                "Bed Days": 0, "UHID": uhid,
+            }
+            for year, report_type, service_type, service_name, uhid in [
+                (2025, "Service", "Laboratory", "CBC", "LAB-2025"),
+                (2025, "Service", "Consultation", "Consultation", "CONSULT-2025"),
+                (2025, "Admission", "Procedure", "IPD Procedure", "IPD-2025"),
+                (2026, "Emergency", "Emergency", "Emergency Fee", "ER-2026"),
+                (2026, "Service", "Radiology", "X-Ray", "XRAY-2026"),
+            ]
+        ])
+        database.save_hospital_data(
+            service_rows, "Surya Hospital", "opd-service-panel-counts.xlsx",
+            b"opd-service-panel-counts",
+        )
+
+        result = dashboard_service.get_comparison({
+            "hospital": "Surya Hospital",
+            "filters": {
+                "compareBy": "Year", "year1": "2024", "year2": "2025",
+                "month": "All Months",
+            },
+        })
+
+        service_panel = next(
+            row for row in result["moverData"]["opdServices"]["panels"]
+            if row["name"] == "OPD Service Panel"
+        )
+        self.assertEqual(service_panel["values"], [1, 2])
+        self.assertEqual(result["chartTotals"]["opdServices"], [1, 3])
+
+        all_hospitals = dashboard_service.get_comparison({
+            "hospital": "All Hospitals",
+            "filters": {
+                "compareBy": "Year", "year1": "2024",
+                "month": "All Months",
+            },
+        })
+        hospital_service_panel = next(
+            row for row in all_hospitals["moverData"]["opdServices"]["panels"]
+            if row["name"] == "OPD Service Panel"
+        )
+        self.assertEqual(hospital_service_panel["values"], [1])
 
     def test_comparison_restores_revenue_and_operational_breakdowns(self):
         for year, department, doctor, panel in [
@@ -2510,17 +3099,17 @@ class WebDashboardServiceTests(unittest.TestCase):
         )
         medicine_admissions = next(
             row for row in result["admissionDepartments"]
-            if row["Dept. Name"] == "Medicine Team"
+            if row["Dept. Name"] == "Medicine"
         )
         self.assertEqual(medicine_admissions[result["labels"][0]], 1)
         medicine_discharges = next(
             row for row in result["dischargeDepartments"]
-            if row["Dept. Name"] == "Medicine Team"
+            if row["Dept. Name"] == "Medicine"
         )
         self.assertEqual(medicine_discharges[result["labels"][0]], 1)
         chart_medicine_discharges = next(
             row for row in result["charts"]["dischargeDepartments"]
-            if row["label"] == "Medicine Team"
+            if row["label"] == "Medicine"
         )
         self.assertEqual(
             (chart_medicine_discharges["first"], chart_medicine_discharges["second"]),
@@ -2536,7 +3125,7 @@ class WebDashboardServiceTests(unittest.TestCase):
         )
         chart_medicine_admissions = next(
             row for row in result["charts"]["admissionDepartments"]
-            if row["label"] == "Medicine Team"
+            if row["label"] == "Medicine"
         )
         self.assertEqual(
             (chart_medicine_admissions["first"], chart_medicine_admissions["second"]),
@@ -2589,7 +3178,7 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertTrue(result["services"])
         self.assertIn("Blood Test", [row["Service"] for row in result["services"]])
         first_period_insights = result["managementInsights"][result["labels"][0]]
-        self.assertEqual(first_period_insights["department"], "Medicine Team")
+        self.assertEqual(first_period_insights["department"], "Medicine")
         self.assertEqual(first_period_insights["doctor"], "Dr A")
         self.assertEqual(first_period_insights["panel"], "Panel A")
         self.assertEqual(first_period_insights["day"], "08-Jan-2025")
@@ -2645,11 +3234,11 @@ class WebDashboardServiceTests(unittest.TestCase):
         full_departments = result["fullCharts"]["dischargeDepartments"]
         self.assertEqual(len(full_departments), 14)
         self.assertIn(
-            "Expanded department 11",
+            "Expanded Department 11",
             [row["label"] for row in full_departments],
         )
         self.assertNotIn(
-            "Expanded department 9",
+            "Expanded Department 9",
             [row["label"] for row in result["charts"]["dischargeDepartments"]],
         )
 
@@ -2673,7 +3262,7 @@ class WebDashboardServiceTests(unittest.TestCase):
             },
         })
         self.assertIn(
-            "Expanded department 11",
+            "Expanded Department 11",
             [
                 row["label"]
                 for row in all_periods["fullCharts"]["dischargeDepartments"]
@@ -3031,7 +3620,7 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertEqual(len(occupancy["values"]), 3)
         medicine_mover = next(
             row for row in result["moverData"]["ipdRevenue"]["departments"]
-            if row["name"] == "Medicine Team"
+            if row["name"] == "Medicine"
         )
         self.assertEqual(medicine_mover["values"], [0, 1500, 0])
         lab_service_mover = next(
@@ -3112,13 +3701,13 @@ class WebDashboardServiceTests(unittest.TestCase):
 
     def test_comparison_uses_hospital_specific_monthly_revenue_targets(self):
         database.save_hospital_data(
-            self.rows_2025, "NIMMS Hospital", "nimms-2025.xlsx", b"nimms-2025"
+            self.rows_2025, "NIMMS Multi Super Speciality Hospital", "nimms-2025.xlsx", b"nimms-2025"
         )
         database.save_hospital_data(
-            self.rows_2026, "NIMMS Hospital", "nimms-2026.xlsx", b"nimms-2026"
+            self.rows_2026, "NIMMS Multi Super Speciality Hospital", "nimms-2026.xlsx", b"nimms-2026"
         )
         result = dashboard_service.get_comparison({
-            "hospital": "NIMMS Hospital",
+            "hospital": "NIMMS Multi Super Speciality Hospital",
             "filters": {
                 "compareBy": "Year", "year1": "2024", "year2": "2025",
                 "month": "All Months",
@@ -3133,11 +3722,49 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertEqual(backend.monthly_revenue_target("Surya Hospital"), 50_000_000)
         self.assertEqual(backend.monthly_revenue_target("All Hospitals"), 85_500_000)
 
+    def test_nimms_dadri_total_beds_work_without_room_allocations(self):
+        database.save_hospital_data(
+            pd.DataFrame([{
+                "DOA": "2025-05-01",
+                "DOD": "2025-05-01",
+                "Month": "May",
+                "Dept. Name": "Medicine",
+                "Doctor Name": "Dr Dadri",
+                "Panel Name": "Cash",
+                "Type": "Discharge",
+                "Service Name": "",
+                "Service Final Amount": 100,
+                "Cash Due": 0,
+                "Credit Due": 0,
+                "Bed Days": 50,
+                "Room Category": "General Ward",
+                "UHID": "DADRI-ROOM-1",
+            }]),
+            "NIMMS Dadri",
+            "nimms-dadri.xlsx",
+            b"nimms-dadri-room-capacity",
+        )
+
+        selected = dashboard_service.get_room_category_dashboard({
+            "hospital": "NIMMS Dadri",
+        })
+        all_hospitals = dashboard_service.get_room_category_dashboard({
+            "hospital": "All Hospitals",
+        })
+
+        self.assertEqual(selected["bedCapacity"], 50)
+        self.assertEqual(selected["kpis"]["occupancy"], 100)
+        self.assertFalse(selected["capacityAvailable"])
+        self.assertIsNone(selected["categoryKpis"][0]["bedCapacity"])
+        self.assertEqual(all_hospitals["bedCapacity"], 301)
+        self.assertFalse(all_hospitals["capacityAvailable"])
+        self.assertIsNone(all_hospitals["categoryKpis"][0]["occupancy"])
+
     def test_upload_excel_validates_and_saves_workbook(self):
         workbook = BytesIO()
         self.rows_2025.to_excel(workbook, index=False)
         result = dashboard_service.upload_excel("NIMMS-upload.xlsx", workbook.getvalue())
-        self.assertEqual(result["hospital_name"], "NIMMS Hospital")
+        self.assertEqual(result["hospital_name"], "NIMMS Multi Super Speciality Hospital")
         self.assertEqual(result["inserted"], 2)
         self.assertTrue(any(item["dataset_id"] == result["dataset_id"] for item in database.list_saved_datasets()))
 
@@ -3187,6 +3814,15 @@ class WebDashboardServiceTests(unittest.TestCase):
             ],
         )
         self.assertIn("January", options["comparison"]["months"])
+
+    def test_dashboard_options_can_skip_comparison_filter_calculation(self):
+        with patch.object(
+            dashboard_service,
+            "_comparison_options_for_datasets",
+            side_effect=AssertionError("comparison options should load lazily"),
+        ):
+            options = dashboard_service.dashboard_options(include_comparison=False)
+        self.assertNotIn("comparison", options)
 
     def test_comparison_year_options_are_scoped_to_selected_hospital(self):
         vedansh_rows = pd.DataFrame([

@@ -24,6 +24,7 @@ import scraper_importer
 from comparison import backend
 from comparison import database
 from comparison import dashboard_service
+from comparison import hospital_preferences
 from comparison import prediction_service
 from pharmacy import server as pharmacy_server
 
@@ -111,7 +112,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
             elif request.path == "/api/health":
                 self._json_response({"status": "ok"})
             elif request.path == "/api/options":
-                self._json_response(dashboard_service.dashboard_options())
+                parameters = self._query_dict(request.query)
+                include_comparison = parameters.get(
+                    "includeComparison", "true"
+                ).casefold() not in {"0", "false", "no"}
+                self._json_response(
+                    dashboard_service.dashboard_options(include_comparison)
+                )
             elif request.path == "/api/uploads":
                 parameters = self._query_dict(request.query)
                 hospital_name = (
@@ -145,6 +152,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             elif request.path == "/api/dashboard":
                 self._json_response(
                     dashboard_service.get_dashboard(self._query_dict(request.query))
+                )
+            elif request.path == "/api/dashboard/hospital-kpis":
+                self._json_response(
+                    dashboard_service.get_dashboard_hospital_kpis(
+                        self._query_dict(request.query)
+                    )
                 )
             elif request.path == "/api/room-category-dashboard":
                 self._json_response(
@@ -489,6 +502,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 raise ValueError("The selected hospital is not available.")
             frame = database.load_hospital_data(hospital_name=hospital_name)
             export_name = hospital_name
+            department_hospital_name = hospital_name
         else:
             if not dataset_id:
                 raise ValueError("Choose a dataset before exporting.")
@@ -503,6 +517,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 raise ValueError("The selected dataset is not available.")
             frame = database.load_hospital_data(dataset_id=dataset_id)
             export_name = Path(dataset["source_file"]).stem
+            department_hospital_name = dataset["hospital_name"]
         months = query.get("month", "")
         periods = query.get("period", "")
         month_filter = (
@@ -513,7 +528,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
             [part for item in periods for part in item.split(",") if part]
             if isinstance(periods, list) else [item for item in periods.split(",") if item]
         )
-        cleaned = backend.clean_data(frame)
+        cleaned = hospital_preferences.apply_hospital_preferences(
+            backend.clean_data(frame),
+            department_hospital_name,
+        )
         filtered = backend.apply_filters(
             cleaned, month=month_filter, period=period_filter
         )

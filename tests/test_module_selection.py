@@ -202,7 +202,10 @@ class ModuleSelectionRouteTests(unittest.TestCase):
                 with self.subTest(path=path):
                     with urlopen(base_url + path, timeout=5) as response:
                         self.assertEqual(response.status, 200)
-                        self.assertTrue(response.read())
+                        content = response.read()
+                        self.assertTrue(content)
+                        if path in ("/", "/app.js"):
+                            self.assertIn(b"NIMMS Dadri", content)
         finally:
             httpd.shutdown()
             httpd.server_close()
@@ -307,6 +310,7 @@ class ModuleSelectionRouteTests(unittest.TestCase):
 
         for path in (
             "/api/dashboard",
+            "/api/dashboard/hospital-kpis",
             "/pharmacy-api/summary",
             "/api/opd-services",
         ):
@@ -352,7 +356,7 @@ class ModuleSelectionRouteTests(unittest.TestCase):
                     self.assertIn("OPD Services", page)
                     self.assertIn("/opd-services/app.js", page)
                     self.assertIn(
-                        'src="/opd-services/app.js?v=service-date-5" defer',
+                        'src="/opd-services/app.js?v=service-date-6" defer',
                         page,
                     )
                     self.assertIn('id="downloadDashboardButton"', page)
@@ -407,7 +411,15 @@ class ModuleSelectionRouteTests(unittest.TestCase):
         self.assertEqual(status, 200)
         login_cookie = headers.get("Set-Cookie").split(";", 1)[0]
         self.assertNotEqual(setup_cookie, login_cookie)
+        self.assertIn(
+            f"Max-Age={auth.SESSION_LIFETIME_SECONDS}",
+            headers.get("Set-Cookie"),
+        )
 
+        status, _, body = self.request("/api/auth/status", cookie=login_cookie)
+        self.assertTrue(json.loads(body)["authenticated"])
+        with auth._sessions_lock:
+            auth._sessions.clear()
         status, _, body = self.request("/api/auth/status", cookie=login_cookie)
         self.assertTrue(json.loads(body)["authenticated"])
 

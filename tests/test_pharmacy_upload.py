@@ -34,6 +34,39 @@ class PharmacyUploadTests(unittest.TestCase):
         self.database_path_patch.stop()
         self.temp_dir.cleanup()
 
+    def test_legacy_nimms_haldoni_uploads_are_renamed(self):
+        with pharmacy_server.connect() as connection:
+            connection.executemany(
+                """
+                INSERT INTO uploads (
+                    hospital, pharmacy, report_type, filename, sha256, row_count
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        pharmacy_server.LEGACY_NIMMS_HOSPITAL,
+                        "Pharmacy", "sales", "legacy.csv",
+                        "legacy-nimms-haldoni", 1,
+                    ),
+                    (
+                        pharmacy_server.PREVIOUS_NIMMS_HOSPITAL,
+                        "Pharmacy", "sales", "previous.csv",
+                        "previous-nimms-haldoni", 1,
+                    ),
+                ],
+            )
+
+        pharmacy_server.init_db()
+
+        with pharmacy_server.connect() as connection:
+            hospitals = {
+                row["hospital"] for row in connection.execute(
+                    "SELECT hospital FROM uploads WHERE sha256 IN (?, ?)",
+                    ("legacy-nimms-haldoni", "previous-nimms-haldoni"),
+                )
+            }
+        self.assertEqual(hospitals, {pharmacy_server.HOSPITALS[1]})
+
     def _workbook(self, row_count):
         workbook = Workbook(write_only=True)
         sheet = workbook.create_sheet()
@@ -104,16 +137,21 @@ class PharmacyUploadTests(unittest.TestCase):
         )
         nimms_status, nimms_result = self._post_batch(
             "sales-nimms.xlsx", self._workbook(4),
-            pharmacy="Pharmacy", hospital="NIMMS Hospital (Haldoni)"
+            pharmacy="Pharmacy", hospital="NIMMS Multi Super Speciality Hospital (Haldoni)"
         )
         vedansh_status, vedansh_result = self._post_batch(
             "sales-vedansh.xlsx", self._workbook(1),
             pharmacy="Pharmacy", hospital="Vedansh Hospital (Dadri)"
         )
+        dadri_status, dadri_result = self._post_batch(
+            "sales-dadri.xlsx", self._workbook(2),
+            pharmacy="Pharmacy", hospital="NIMMS Dadri"
+        )
         self.assertEqual(opd_status, 201, opd_result)
         self.assertEqual(ipd_status, 201, ipd_result)
         self.assertEqual(nimms_status, 201, nimms_result)
         self.assertEqual(vedansh_status, 201, vedansh_result)
+        self.assertEqual(dadri_status, 201, dadri_result)
 
         with pharmacy_server.connect() as connection:
             cursor = connection.execute(
@@ -183,8 +221,9 @@ class PharmacyUploadTests(unittest.TestCase):
         }
         self.assertEqual(monthly_sales, {
             "Surya Hospital": 9,
-            "NIMMS Hospital (Haldoni)": 10,
+            "NIMMS Multi Super Speciality Hospital (Haldoni)": 10,
             "Vedansh Hospital (Dadri)": 1,
+            "NIMMS Dadri": 3,
         })
 
     def test_dashboard_export_data_endpoint_returns_required_payload(self):
@@ -198,6 +237,8 @@ class PharmacyUploadTests(unittest.TestCase):
 
         self.assertEqual(response.status, 200, result)
         self.assertIn("hospitals", result)
+        self.assertIn("NIMMS Dadri", result["hospitals"])
+        self.assertEqual(result["pharmacies"]["NIMMS Dadri"], ["Pharmacy"])
         self.assertIn("earliest_date", result)
         self.assertIsNone(result["earliest_date"])
         self.assertIn("monthly", result)

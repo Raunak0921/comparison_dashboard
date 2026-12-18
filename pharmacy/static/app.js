@@ -1,5 +1,10 @@
 (() => {
-  const hospitals = ["Surya Hospital", "NIMMS Hospital (Haldoni)", "Vedansh Hospital (Dadri)"];
+  const hospitals = [
+    "Surya Hospital",
+    "NIMMS Multi Super Speciality Hospital (Haldoni)",
+    "Vedansh Hospital (Dadri)",
+    "NIMMS Dadri",
+  ];
   const pharmacyOptions = hospital =>
     hospital === hospitals[0] ? ["IPD", "OPD"] : ["Pharmacy"];
   const pharmacyLabel = pharmacy => pharmacy === "Pharmacy" ? "Pharmacy" : `${pharmacy} Pharmacy`;
@@ -41,15 +46,66 @@
     const day = Math.min(date.getUTCDate(), new Date(Date.UTC(year, month + 1, 0)).getUTCDate());
     return dateInput(new Date(Date.UTC(year, month, day)));
   };
-  const money = value => {
+  const lakhFormatter = new Intl.NumberFormat("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  const money = value =>
+    "₹" + lakhFormatter.format((Number(value) || 0) / 100000) + " L";
+  const exactMoney = value => new Intl.NumberFormat("en-IN", {
+    style: "currency",
+    currency: "INR",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(Number(value) || 0);
+  function setMoney(element, value) {
     const amount = Number(value) || 0;
-    return new Intl.NumberFormat("en-IN", {
-      style: "currency",
-      currency: "INR",
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 2,
-    }).format(amount);
-  };
+    const display = money(amount);
+    const exact = exactMoney(amount);
+    const valueElement = document.createElement("span");
+    valueElement.className = "exact-money-value";
+    valueElement.textContent = display;
+    valueElement.dataset.exactMoney = String(amount);
+    valueElement.dataset.displayMoney = display;
+    valueElement.dataset.exactDisplay = exact;
+    valueElement.dataset.exactShown = "false";
+    valueElement.title = `Exact value: ${exact}`;
+    valueElement.tabIndex = 0;
+    valueElement.setAttribute("aria-label",
+      `${display}; exact value ${exact}. Press Enter to toggle.`);
+    element.appendChild(valueElement);
+  }
+  function moneyHtml(value) {
+    const amount = Number(value) || 0;
+    const display = money(amount);
+    const exact = exactMoney(amount);
+    return `<span class="exact-money-value" tabindex="0" data-exact-money="${amount}" data-display-money="${display}" data-exact-display="${exact}" data-exact-shown="false" title="Exact value: ${exact}" aria-label="${display}; exact value ${exact}. Press Enter to toggle.">${display}</span>`;
+  }
+  function toggleExactMoney(element) {
+    const showingExact = element.dataset.exactShown === "true";
+    element.textContent = showingExact
+      ? element.dataset.displayMoney
+      : element.dataset.exactDisplay;
+    element.dataset.exactShown = String(!showingExact);
+  }
+  document.addEventListener("click", event => {
+    const target = event.target instanceof Element
+      ? event.target.closest("[data-exact-money]")
+      : null;
+    if (!target) return;
+    event.stopPropagation();
+    toggleExactMoney(target);
+  }, true);
+  document.addEventListener("keydown", event => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    const target = event.target instanceof Element
+      ? event.target.closest("[data-exact-money]")
+      : null;
+    if (!target) return;
+    event.preventDefault();
+    event.stopPropagation();
+    toggleExactMoney(target);
+  }, true);
   const hasPendingAmounts = value => Number(value?.sales_rows) > 0 &&
     Number(value?.cash_due_rows) >= Number(value.sales_rows) &&
     Number(value?.credit_due_rows) >= Number(value.sales_rows);
@@ -364,7 +420,7 @@
       return `<article class="metric-card${metricClass}"><div class="metric-label">${label}</div><div class="metric-value">No data</div><div class="metric-compare">No data available for either period.</div></article>`;
     }
     if (!before.rows) {
-      return `<article class="metric-card${metricClass}"><div class="metric-label">${label}</div><div class="metric-value${pendingValueClass}">${money(now.amount)}</div><div class="metric-compare">No comparison-period data.</div></article>`;
+      return `<article class="metric-card${metricClass}"><div class="metric-label">${label}</div><div class="metric-value${pendingValueClass}">${moneyHtml(now.amount)}</div><div class="metric-compare">No comparison-period data.</div></article>`;
     }
     const difference = now.amount - before.amount;
     const percent = before.amount === 0 ? null : difference / Math.abs(before.amount) * 100;
@@ -377,9 +433,9 @@
     const percentText = percent === null ? "" : ` (${percentChange(percent)})`;
     return `<article class="metric-card${metricClass}">
       <div class="metric-label">${label}</div>
-      <div class="metric-value${pendingValueClass}">${money(now.amount)}</div>
+      <div class="metric-value${pendingValueClass}">${moneyHtml(now.amount)}</div>
       <div class="metric-compare">
-        <span class="delta ${trendClass}">Change: ${trendText} ${money(Math.abs(difference))}${percentText}</span>
+        <span class="delta ${trendClass}">Change: ${trendText} ${moneyHtml(Math.abs(difference))}${percentText}</span>
       </div>
     </article>`;
   }
@@ -479,7 +535,9 @@
       table.className = "supplier-ranking-table";
       table.setAttribute("aria-label", group.title);
       const tableHead = table.createTHead();
-      tableHead.className = "supplier-ranking-visually-hidden";
+      tableHead.className = mode === "all"
+        ? "supplier-ranking-table-head"
+        : "supplier-ranking-visually-hidden";
       const head = tableHead.insertRow();
       ["Rank", "Supplier", "Purchase amount"].forEach(label => {
         const cell = document.createElement("th");
@@ -493,7 +551,7 @@
         const values = [
           `${index + 1}`,
           row.supplier,
-          money(row.amount),
+          "",
         ];
         values.forEach((value, column) => {
           const cell = line.insertCell();
@@ -504,7 +562,8 @@
             name.textContent = row.supplier;
             cell.appendChild(name);
           } else {
-            cell.textContent = value;
+            if (column === 2) setMoney(cell, row.amount);
+            else cell.textContent = value;
           }
           if (column === 0) cell.className = "supplier-ranking-number";
           if (column === 2) cell.className = "supplier-ranking-value";
@@ -545,7 +604,8 @@
     data.className = "hospital-comparison-hospital-data";
     const value = document.createElement("strong");
     value.className = "hospital-comparison-value";
-    value.textContent = available ? money(amount) : (options.noData ? "No data" : "Unavailable");
+    if (available) setMoney(value, amount);
+    else value.textContent = options.noData ? "No data" : "Unavailable";
     if (options.pending && available && amount > 0) {
       value.classList.add("pending-outstanding");
     }
@@ -637,6 +697,7 @@
 
   function renderHospitalSupplierCharts(supplierRows, mode, range) {
     const container = byId("hospitalSupplierCharts");
+    container.classList.toggle("hospital-supplier-charts-all", mode === "all");
     const cards = hospitals.map((hospital, index) => {
       const card = document.createElement("article");
       card.className = "hospital-supplier-card";
@@ -743,7 +804,7 @@
         currentCell.className = "numeric facility-current";
         const currentValue = document.createElement("strong");
         currentValue.className = "facility-amount";
-        currentValue.textContent = money(currentAmount);
+        setMoney(currentValue, currentAmount);
         currentCell.appendChild(currentValue);
         const change = changeIndicator(currentAmount, previousAmount);
         currentCell.appendChild(change);
@@ -751,7 +812,7 @@
 
         const previousCell = document.createElement("td");
         previousCell.className = "numeric facility-previous";
-        previousCell.textContent = money(previousAmount);
+        setMoney(previousCell, previousAmount);
         row.appendChild(previousCell);
       });
       [current, comparison].forEach((facility, index, facilities) => {
@@ -761,7 +822,7 @@
         if (available) {
           const amount = document.createElement("strong");
           amount.className = "facility-amount";
-          amount.textContent = money(pendingAmount(facility));
+          setMoney(amount, pendingAmount(facility));
           cell.appendChild(amount);
           if (!index && hasPendingAmounts(facilities[1])) {
             cell.appendChild(changeIndicator(
@@ -806,12 +867,12 @@
       const currentCell = document.createElement("td");
       currentCell.className = "numeric facility-current";
       const currentValue = document.createElement("strong");
-      currentValue.textContent = money(currentTotals[type]);
+      setMoney(currentValue, currentTotals[type]);
       currentCell.append(currentValue, changeIndicator(currentTotals[type], comparisonTotals[type]));
       totalRow.appendChild(currentCell);
       const comparisonCell = document.createElement("td");
       comparisonCell.className = "numeric facility-previous";
-      comparisonCell.textContent = money(comparisonTotals[type]);
+      setMoney(comparisonCell, comparisonTotals[type]);
       totalRow.appendChild(comparisonCell);
     });
     const currentPendingCell = document.createElement("td");
@@ -821,7 +882,7 @@
     if (currentPendingAvailable) {
       const amount = document.createElement("strong");
       amount.className = "facility-amount";
-      amount.textContent = money(pendingAmount(currentPendingTotals));
+      setMoney(amount, pendingAmount(currentPendingTotals));
       currentPendingCell.appendChild(amount);
       if (comparisonPendingAvailable) {
         currentPendingCell.appendChild(changeIndicator(
@@ -836,9 +897,12 @@
     totalRow.appendChild(currentPendingCell);
     const comparisonPendingCell = document.createElement("td");
     comparisonPendingCell.className = "numeric facility-previous";
-    comparisonPendingCell.textContent = comparisonPendingAvailable
-      ? money(pendingAmount(comparisonPendingTotals))
-      : comparisonPendingTotals.sales_rows > 0 ? "Unavailable" : "No data";
+    if (comparisonPendingAvailable) {
+      setMoney(comparisonPendingCell, pendingAmount(comparisonPendingTotals));
+    } else {
+      comparisonPendingCell.textContent =
+        comparisonPendingTotals.sales_rows > 0 ? "Unavailable" : "No data";
+    }
     totalRow.appendChild(comparisonPendingCell);
     rows.push(totalRow);
     byId("facilityRows").replaceChildren(...rows);
@@ -880,12 +944,13 @@
       const row = document.createElement("tr");
       [
         displayMonth(point.month),
-        money(point.sales),
-        money(point.collection),
-        money(point.purchase),
+        point.sales,
+        point.collection,
+        point.purchase,
       ].forEach((value, index) => {
         const cell = document.createElement("td");
-        cell.textContent = value;
+        if (index === 0) cell.textContent = value;
+        else setMoney(cell, value);
         if (index > 0) {
           cell.className = "numeric";
           const type = reportTypes[index - 1][0];
@@ -899,9 +964,9 @@
       const previousPoint = comparisonMonthlyTotals.get(previousMonth);
       const pendingCell = document.createElement("td");
       pendingCell.className = "numeric";
-      pendingCell.textContent = hasPendingAmounts(point)
-        ? money(pendingAmount(point))
-        : Number(point.sales_rows) > 0 ? "Unavailable" : "No data";
+      if (hasPendingAmounts(point)) setMoney(pendingCell, pendingAmount(point));
+      else pendingCell.textContent =
+        Number(point.sales_rows) > 0 ? "Unavailable" : "No data";
       if (hasPendingAmounts(point) && hasPendingAmounts(previousPoint)) {
         pendingCell.appendChild(changeIndicator(
           pendingAmount(point), pendingAmount(previousPoint),
@@ -940,12 +1005,13 @@
     totalRow.className = "monthly-grand-total";
     [
       "Grand total",
-      ...reportTypes.map(([type]) => money(grandTotal[type])),
-      hasPendingAmounts(grandTotal) ? money(pendingAmount(grandTotal)) : "Unavailable",
-    ]
-      .forEach((value, index) => {
+      ...reportTypes.map(([type]) => grandTotal[type]),
+      hasPendingAmounts(grandTotal) ? pendingAmount(grandTotal) : null,
+    ].forEach((value, index) => {
         const cell = document.createElement("td");
-        cell.textContent = value;
+        if (index === 0) cell.textContent = value;
+        else if (value === null) cell.textContent = "Unavailable";
+        else setMoney(cell, value);
         if (index > 0) {
           cell.className = "numeric";
           if (index <= reportTypes.length) {
@@ -1010,8 +1076,8 @@
       const currentAmount = Number(currentMonths.get(month)?.[reportType]) || 0;
       const previousAmount = Number(previousMonths.get(previousMonth)?.[reportType]) || 0;
       const values = [
-        currentAmount ? `Selected period ${money(currentAmount)}` : "Selected period: no data",
-        previousAmount ? `Same period last year ${money(previousAmount)}` : "Same period last year: no data",
+        currentAmount ? `Selected period ${exactMoney(currentAmount)}` : "Selected period: no data",
+        previousAmount ? `Same period last year ${exactMoney(previousAmount)}` : "Same period last year: no data",
       ].filter(Boolean);
       const group = document.createElement("button");
       group.type = "button";
@@ -1028,7 +1094,7 @@
         if (!amount) return;
         const value = document.createElement("span");
         value.className = `month-chart-value ${period}`;
-        value.textContent = money(amount);
+        setMoney(value, amount);
         valueLabels.appendChild(value);
       });
       const monthChange = changeIndicator(currentAmount, previousAmount);
@@ -1063,14 +1129,14 @@
     totalGroup.setAttribute("role", "group");
     totalGroup.setAttribute(
       "aria-label",
-      `Grand total: selected period ${money(currentTotal)}; same period last year ${money(previousTotal)}`,
+      `Grand total: selected period ${exactMoney(currentTotal)}; same period last year ${exactMoney(previousTotal)}`,
     );
     const totalLabels = document.createElement("span");
     totalLabels.className = "month-chart-values";
     [["current", currentTotal], ["previous", previousTotal]].forEach(([period, amount]) => {
       const value = document.createElement("span");
       value.className = `month-chart-value ${period}`;
-      value.textContent = money(amount);
+      setMoney(value, amount);
       totalLabels.appendChild(value);
     });
     const totalChange = changeIndicator(currentTotal, previousTotal);
@@ -1147,35 +1213,38 @@
       group.className = "hospital-month-group";
       group.setAttribute("role", "group");
       group.setAttribute("aria-label", displayMonth(month));
+      const values = document.createElement("div");
+      values.className = "hospital-month-values";
       const bars = document.createElement("div");
       bars.className = "hospital-month-bars";
       hospitals.forEach((hospital, index) => {
         const periodData = byMonthHospital.get(`${month}|${hospital}`);
         const amount = periodData?.amount || 0;
+        const valueLabel = document.createElement("span");
+        valueLabel.className = `hospital-month-value hospital-${index}`;
+        if (periodData?.rows) setMoney(valueLabel, amount);
+        else valueLabel.textContent = "—";
+        values.appendChild(valueLabel);
         const series = document.createElement("div");
         series.className = "hospital-month-series";
-        const valueLabel = document.createElement("span");
-        valueLabel.className = "hospital-month-value";
-        valueLabel.textContent = periodData?.rows ? compactMoney(amount) : "—";
         const track = document.createElement("span");
         track.className = "hospital-month-track";
-        const barHeight = amount ? Math.max(3, amount / maximum * 82) : 0;
-        track.style.setProperty("--bar-height", `${barHeight}%`);
+        const barHeight = amount ? Math.max(3, amount / maximum * 100) : 0;
         const bar = document.createElement("span");
         bar.className = `hospital-month-bar hospital-${index}`;
         bar.style.height = `${barHeight}%`;
         bar.title = periodData?.rows
-          ? `${hospital} · ${displayMonth(month)} · ${money(amount)}`
+          ? `${hospital} · ${displayMonth(month)} · ${exactMoney(amount)}`
           : `${hospital} · ${displayMonth(month)} · No ${reportType} report data`;
         bar.setAttribute("aria-label", bar.title);
-        track.append(valueLabel, bar);
+        track.appendChild(bar);
         series.appendChild(track);
         bars.appendChild(series);
       });
       const label = document.createElement("span");
       label.className = "hospital-month-label";
       label.textContent = displayMonth(month);
-      group.append(bars, label);
+      group.append(values, bars, label);
       return group;
     });
     chart.replaceChildren(...groups);
@@ -1524,15 +1593,70 @@
   const types = ["sales", "collection", "purchase"];
   const labels = {sales: "Sales revenue", collection: "Collection revenue", purchase: "Purchase value"};
   const $ = id => document.getElementById(id);
-  const money = value => {
+  const lakhFormatter = new Intl.NumberFormat("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  const money = value =>
+    "₹" + lakhFormatter.format((Number(value) || 0) / 100000) + " L";
+  const exactMoney = value => new Intl.NumberFormat("en-IN", {
+    style: "currency",
+    currency: "INR",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(Number(value) || 0);
+  function setMoney(element, value) {
     const amount = Number(value) || 0;
-    return new Intl.NumberFormat("en-IN", {
-      style: "currency",
-      currency: "INR",
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 2,
-    }).format(amount);
-  };
+    const display = money(amount);
+    const exact = exactMoney(amount);
+    const valueElement = document.createElement("span");
+    valueElement.className = "exact-money-value";
+    valueElement.textContent = display;
+    valueElement.dataset.exactMoney = String(amount);
+    valueElement.dataset.displayMoney = display;
+    valueElement.dataset.exactDisplay = exact;
+    valueElement.dataset.exactShown = "false";
+    valueElement.title = "Exact value: " + exact;
+    valueElement.tabIndex = 0;
+    valueElement.setAttribute("aria-label",
+      display + "; exact value " + exact + ". Press Enter to toggle.");
+    element.appendChild(valueElement);
+  }
+  function moneyHtml(value) {
+    const amount = Number(value) || 0;
+    const display = money(amount);
+    const exact = exactMoney(amount);
+    return '<span class="exact-money-value" tabindex="0" data-exact-money="' + amount +
+      '" data-display-money="' + display + '" data-exact-display="' + exact +
+      '" data-exact-shown="false" title="Exact value: ' + exact +
+      '" aria-label="' + display + '; exact value ' + exact +
+      '. Press Enter to toggle.">' + display + "</span>";
+  }
+  function toggleExactMoney(element) {
+    const showingExact = element.dataset.exactShown === "true";
+    element.textContent = showingExact
+      ? element.dataset.displayMoney
+      : element.dataset.exactDisplay;
+    element.dataset.exactShown = String(!showingExact);
+  }
+  document.addEventListener("click", event => {
+    const target = event.target instanceof Element
+      ? event.target.closest("[data-exact-money]")
+      : null;
+    if (!target) return;
+    event.stopPropagation();
+    toggleExactMoney(target);
+  }, true);
+  document.addEventListener("keydown", event => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    const target = event.target instanceof Element
+      ? event.target.closest("[data-exact-money]")
+      : null;
+    if (!target) return;
+    event.preventDefault();
+    event.stopPropagation();
+    toggleExactMoney(target);
+  }, true);
   const hasPendingAmounts = value => Number(value && value.sales_rows) > 0 &&
     Number(value.cash_due_rows) >= Number(value.sales_rows) &&
     Number(value.credit_due_rows) >= Number(value.sales_rows);
@@ -1836,7 +1960,9 @@
       table.className = "supplier-ranking-table";
       table.setAttribute("aria-label", group.title);
       const tableHead = table.createTHead();
-      tableHead.className = "supplier-ranking-visually-hidden";
+      tableHead.className = mode === "all"
+        ? "supplier-ranking-table-head"
+        : "supplier-ranking-visually-hidden";
       const head = tableHead.insertRow();
       ["Rank", "Supplier", "Purchase amount"].forEach(label => {
         const cell = document.createElement("th");
@@ -1850,7 +1976,7 @@
         const values = [
           String(index + 1),
           row.supplier,
-          money(row.amount),
+          "",
         ];
         values.forEach((value, column) => {
           const cell = line.insertCell();
@@ -1861,7 +1987,8 @@
             name.textContent = row.supplier;
             cell.appendChild(name);
           } else {
-            cell.textContent = value;
+            if (column === 2) setMoney(cell, row.amount);
+            else cell.textContent = value;
           }
           if (column === 0) cell.className = "supplier-ranking-number";
           if (column === 2) cell.className = "supplier-ranking-value";
@@ -1875,6 +2002,7 @@
 
   function renderHospitalSupplierCharts(range, mode) {
     const container = $("hospitalSupplierCharts");
+    container.classList.toggle("hospital-supplier-charts-all", mode === "all");
     const rows = matchingSupplierTotals(range.start, range.end, "all", "all");
     const cards = reportData.hospitals.map((hospital, index) => {
       const card = document.createElement("article");
@@ -1920,7 +2048,8 @@
     data.className = "hospital-comparison-hospital-data";
     const value = document.createElement("strong");
     value.className = "hospital-comparison-value";
-    value.textContent = available ? money(amount) : (options.noData ? "No data" : "Unavailable");
+    if (available) setMoney(value, amount);
+    else value.textContent = options.noData ? "No data" : "Unavailable";
     if (options.pending && available && amount > 0) {
       value.classList.add("pending-outstanding");
     }
@@ -2122,7 +2251,7 @@
     }
     if (!before.rows) {
       return '<article class="metric-card' + metricClass + '"><div class="metric-label">' + label +
-        '</div><div class="metric-value' + pendingValueClass + '">' + money(now.amount) +
+        '</div><div class="metric-value' + pendingValueClass + '">' + moneyHtml(now.amount) +
         '</div><div class="metric-compare">' +
         'No comparison-period data.</div></article>';
     }
@@ -2136,10 +2265,10 @@
     const trendText = difference > 0 ? "↑" : difference < 0 ? "↓" : "→";
     const percentText = percent === null ? "" : " (" + percentChange(percent) + ")";
     return '<article class="metric-card' + metricClass + '"><div class="metric-label">' + label +
-      '</div><div class="metric-value' + pendingValueClass + '">' + money(now.amount) +
+      '</div><div class="metric-value' + pendingValueClass + '">' + moneyHtml(now.amount) +
       '</div><div class="metric-compare">' +
       '<span class="delta ' + trendClass + '">Change: ' + trendText + " " +
-      money(Math.abs(difference)) + percentText +
+      moneyHtml(Math.abs(difference)) + percentText +
       "</span></div></article>";
   }
 
@@ -2211,13 +2340,13 @@
         currentCell.className = "numeric facility-current";
         const currentValue = document.createElement("strong");
         currentValue.className = "facility-amount";
-        currentValue.textContent = money(amount);
+        setMoney(currentValue, amount);
         currentCell.appendChild(currentValue);
         currentCell.appendChild(changeIndicator(amount, previous));
         row.appendChild(currentCell);
         const previousCell = document.createElement("td");
         previousCell.className = "numeric facility-previous";
-        previousCell.textContent = money(previous);
+        setMoney(previousCell, previous);
         row.appendChild(previousCell);
       });
       [a, b].forEach((facility, index, facilities) => {
@@ -2227,7 +2356,7 @@
         if (available) {
           const amount = document.createElement("strong");
           amount.className = "facility-amount";
-          amount.textContent = money(pendingAmount(facility));
+          setMoney(amount, pendingAmount(facility));
           cell.appendChild(amount);
           if (!index && hasPendingAmounts(facilities[1])) {
             cell.appendChild(changeIndicator(
@@ -2272,12 +2401,12 @@
       const currentCell = document.createElement("td");
       currentCell.className = "numeric facility-current";
       const currentValue = document.createElement("strong");
-      currentValue.textContent = money(currentTotals[type]);
+      setMoney(currentValue, currentTotals[type]);
       currentCell.append(currentValue, changeIndicator(currentTotals[type], comparisonTotals[type]));
       totalRow.appendChild(currentCell);
       const comparisonCell = document.createElement("td");
       comparisonCell.className = "numeric facility-previous";
-      comparisonCell.textContent = money(comparisonTotals[type]);
+      setMoney(comparisonCell, comparisonTotals[type]);
       totalRow.appendChild(comparisonCell);
     });
     const currentPendingCell = document.createElement("td");
@@ -2287,7 +2416,7 @@
     if (currentPendingAvailable) {
       const amount = document.createElement("strong");
       amount.className = "facility-amount";
-      amount.textContent = money(pendingAmount(currentPendingTotals));
+      setMoney(amount, pendingAmount(currentPendingTotals));
       currentPendingCell.appendChild(amount);
       if (comparisonPendingAvailable) {
         currentPendingCell.appendChild(changeIndicator(
@@ -2302,9 +2431,12 @@
     totalRow.appendChild(currentPendingCell);
     const comparisonPendingCell = document.createElement("td");
     comparisonPendingCell.className = "numeric facility-previous";
-    comparisonPendingCell.textContent = comparisonPendingAvailable
-      ? money(pendingAmount(comparisonPendingTotals))
-      : comparisonPendingTotals.sales_rows > 0 ? "Unavailable" : "No data";
+    if (comparisonPendingAvailable) {
+      setMoney(comparisonPendingCell, pendingAmount(comparisonPendingTotals));
+    } else {
+      comparisonPendingCell.textContent =
+        comparisonPendingTotals.sales_rows > 0 ? "Unavailable" : "No data";
+    }
     totalRow.appendChild(comparisonPendingCell);
     rows.push(totalRow);
     $("facilityRows").replaceChildren(...rows);
@@ -2319,9 +2451,10 @@
     const comparisonMonths = new Map(comparisonPoints.map(point => [point.month, point]));
     const monthlyRows = points.map(point => {
       const row = document.createElement("tr");
-      [displayMonth(point.month), ...types.map(type => money(point[type]))].forEach((value, index) => {
+      [displayMonth(point.month), ...types.map(type => point[type])].forEach((value, index) => {
         const cell = document.createElement("td");
-        cell.textContent = value;
+        if (index === 0) cell.textContent = value;
+        else setMoney(cell, value);
         if (index) {
           cell.className = "numeric";
           const type = types[index - 1];
@@ -2337,9 +2470,9 @@
       const previousPoint = comparisonMonths.get(previousMonth);
       const pendingCell = document.createElement("td");
       pendingCell.className = "numeric";
-      pendingCell.textContent = hasPendingAmounts(point)
-        ? money(pendingAmount(point))
-        : Number(point.sales_rows) > 0 ? "Unavailable" : "No data";
+      if (hasPendingAmounts(point)) setMoney(pendingCell, pendingAmount(point));
+      else pendingCell.textContent =
+        Number(point.sales_rows) > 0 ? "Unavailable" : "No data";
       if (hasPendingAmounts(point) && hasPendingAmounts(previousPoint)) {
         pendingCell.appendChild(changeIndicator(
           pendingAmount(point), pendingAmount(previousPoint),
@@ -2378,11 +2511,13 @@
     totalRow.className = "monthly-grand-total";
     [
       "Grand total",
-      ...types.map(type => money(grandTotal[type])),
-      hasPendingAmounts(grandTotal) ? money(pendingAmount(grandTotal)) : "Unavailable",
+      ...types.map(type => grandTotal[type]),
+      hasPendingAmounts(grandTotal) ? pendingAmount(grandTotal) : null,
     ].forEach((value, index) => {
       const cell = document.createElement("td");
-      cell.textContent = value;
+      if (index === 0) cell.textContent = value;
+      else if (value === null) cell.textContent = "Unavailable";
+      else setMoney(cell, value);
       if (index) {
         cell.className = "numeric";
         if (index <= types.length) {
@@ -2433,8 +2568,8 @@
       group.type = "button";
       group.className = "month-chart-group";
       group.title = displayMonth(month) + ": " +
-        (currentAmount ? "Selected period " + money(currentAmount) : "Selected period: no data") +
-        "; " + (previousAmount ? "Same period last year " + money(previousAmount) :
+        (currentAmount ? "Selected period " + exactMoney(currentAmount) : "Selected period: no data") +
+        "; " + (previousAmount ? "Same period last year " + exactMoney(previousAmount) :
           "Same period last year: no data") + ". Select to view this month.";
       group.setAttribute("aria-label", group.title);
       group.addEventListener("click", () => {
@@ -2468,7 +2603,7 @@
         if (!amount) return;
         const value = document.createElement("span");
         value.className = "month-chart-value " + period;
-        value.textContent = money(amount);
+        setMoney(value, amount);
         valueLabels.appendChild(value);
       });
       const monthChange = changeIndicator(currentAmount, previousAmount);
@@ -2500,15 +2635,15 @@
     totalGroup.setAttribute("role", "group");
     totalGroup.setAttribute(
       "aria-label",
-      "Grand total: selected period " + money(currentTotal) +
-        "; same period last year " + money(previousTotal),
+      "Grand total: selected period " + exactMoney(currentTotal) +
+        "; same period last year " + exactMoney(previousTotal),
     );
     const totalLabels = document.createElement("span");
     totalLabels.className = "month-chart-values";
     [["current", currentTotal], ["previous", previousTotal]].forEach(([period, amount]) => {
       const value = document.createElement("span");
       value.className = "month-chart-value " + period;
-      value.textContent = money(amount);
+      setMoney(value, amount);
       totalLabels.appendChild(value);
     });
     const totalChange = changeIndicator(currentTotal, previousTotal);
@@ -2584,35 +2719,38 @@
       group.className = "hospital-month-group";
       group.setAttribute("role", "group");
       group.setAttribute("aria-label", displayMonth(month));
+      const values = document.createElement("div");
+      values.className = "hospital-month-values";
       const bars = document.createElement("div");
       bars.className = "hospital-month-bars";
       reportData.hospitals.forEach((hospital, index) => {
         const periodData = totals.get(month + "|" + hospital);
         const amount = periodData?.amount || 0;
+        const value = document.createElement("span");
+        value.className = "hospital-month-value hospital-" + index;
+        if (periodData?.rows) setMoney(value, amount);
+        else value.textContent = "—";
+        values.appendChild(value);
         const series = document.createElement("div");
         series.className = "hospital-month-series";
-        const value = document.createElement("span");
-        value.className = "hospital-month-value";
-        value.textContent = periodData?.rows ? compactMoney(amount) : "—";
         const track = document.createElement("span");
         track.className = "hospital-month-track";
-        const barHeight = amount ? Math.max(3, amount / maximum * 82) : 0;
-        track.style.setProperty("--bar-height", barHeight + "%");
+        const barHeight = amount ? Math.max(3, amount / maximum * 100) : 0;
         const bar = document.createElement("span");
         bar.className = "hospital-month-bar hospital-" + index;
         bar.style.height = barHeight + "%";
         bar.title = periodData?.rows
-          ? hospital + " · " + displayMonth(month) + " · " + money(amount)
+          ? hospital + " · " + displayMonth(month) + " · " + exactMoney(amount)
           : hospital + " · " + displayMonth(month) + " · No " + reportType + " report data";
         bar.setAttribute("aria-label", bar.title);
-        track.append(value, bar);
+        track.appendChild(bar);
         series.appendChild(track);
         bars.appendChild(series);
       });
       const label = document.createElement("span");
       label.className = "hospital-month-label";
       label.textContent = displayMonth(month);
-      group.append(bars, label);
+      group.append(values, bars, label);
       return group;
     });
     chart.replaceChildren(...groups);

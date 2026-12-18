@@ -19,12 +19,14 @@ Services module.
 On first visit, create a dashboard username and password. All modules and their
 data endpoints require login; use **Log out** in the top-right corner when
 finished. The password is stored locally as a salted hash in
-`dashboard_auth.db`, and login sessions expire when the server restarts or
-after eight hours. Keep the dashboard on this computer and do not expose it to
-the public internet.
-Financial amounts across the modules, forecasts, and exports are displayed in
-crores (Cr), with up to seven decimal places to preserve the full amount.
-Imported and stored amounts remain in rupees.
+`dashboard_auth.db`; login sessions are stored locally, survive server
+restarts, and expire after 30 days. Keep the dashboard on this computer and do
+not expose it to the public internet.
+The main, Room Category, Pharmacy, and OPD Services dashboards display
+financial amounts in rupees (₹). The Comparison dashboard, including its
+forecasts and exports, displays amounts in crores (Cr), with up to seven
+decimal places to preserve the full amount. Imported and stored amounts remain
+in rupees.
 The application creates `hospital_data.db` locally the first time it starts.
 It also creates `pharmacy.db` beside the application on first start. Set
 `HOSPITAL_DB_PATH` or `PHARMACY_DB_PATH` to move either module's database;
@@ -82,10 +84,16 @@ outlier dates.
 The Hospital dashboard's **Room Category Dashboard** uses the `Room Category`
 field from uploaded discharge reports to summarize discharges, patients, bed
 days, revenue, and department/doctor breakdowns. Occupancy uses reported bed
-days against the configured capacities: Surya Hospital has 182 beds, NIMMS
-Hospital has 61, and Vedansh Hospital has 90. The All Hospitals view uses the
-combined 333 beds. Room-category occupancy uses the supplied bed counts for
-each hospital and room category. The per-room **Total Patients** KPI and its
+days against the configured capacities: Surya Hospital has 100 beds, NIMMS
+Multi super speciality hospital has 61, NIMMS Dadri has 50, and Vedansh
+Hospital has 90. The All Hospitals view uses the combined 301 beds. NIMMS
+Dadri's room-category bed counts are not configured, so its overall occupancy
+uses 50 beds while room-category occupancy remains unavailable until those
+allocations are supplied. Room-category occupancy uses the supplied bed counts
+for configured hospitals and room categories. NIMMS Dadri and Vedansh Hospital
+each have a monthly revenue target of ₹5,000,000, included in the All Hospitals
+target. The per-room
+**Total Patients** KPI and its
 patient breakdowns count discharge rows so they match the discharge-report
 counts; repeat visits are counted once per discharge record.
 The financial-position-by-panel chart's Collection series uses the
@@ -93,22 +101,30 @@ The financial-position-by-panel chart's Collection series uses the
 Cash, a blank received amount falls back to Service Final Amount minus Cash Due;
 Pending uses Cash Due for Cash and Credit Due for other panels. Reports without
 the received-amount column show zero collection.
+In Panel comparisons, select a grouped panel category (such as TPA, Ayushman,
+ECHS, CAPF, or CGHS) to expand its original panel names and the currently
+selected measure (admissions, discharges, OPD consultations/services, or
+revenue) by hospital or period.
 
 The OPD Services module uses all saved OPD, Emergency, and Daycare rows from
 included hospital service reports. It filters by Service Date when available
 (falling back to DOA for older rows) and provides revenue and service KPIs,
 category/service breakdowns, and revenue/service-count breakdowns by doctor,
-department, and panel.
+department, and panel. Full-range totals and downloaded HTML retain rows with
+missing event dates or dates outside the date-picker bounds; explicit date
+filters include only rows whose event dates fall within the selected range.
 Use a chart's Full view control to see every
-category. Upload or include the NIMMS and Surya service reports in the Hospital
-dashboard's Manage data panel to make their data available here.
+category. Upload or include the NIMMS Multi Super Speciality Hospital and
+Surya service reports in the Hospital dashboard's Manage data panel to make
+their data available here.
 
 ## NuvertOS scraper storage
 
 The existing Windows Task Scheduler task can run `website_data_scraper.py`
 once at 10:30; no second schedule is needed. By default, each run scrapes
-NIMMS and then Surya sequentially. For each hospital it downloads Admission
-and Discharge reports for IPD and the Service report for OPD, then imports
+NIMMS Multi Super Speciality Hospital and then Surya sequentially. For each
+hospital it downloads Admission and Discharge reports for IPD and the Service
+report for OPD, then imports
 that hospital's complete report batch into its own dashboard dataset. Each
 hospital uses its own credentials and output folder. Put both credential
 pairs in the `.env` file next to `website_data_scraper.py`:
@@ -118,8 +134,8 @@ The currently registered task invokes
 the repository version.
 
 Set `SCRAPER_DAYS_BACK=0` to scrape only the current date; the default is 30
-days back plus today, for 31 calendar days total. For NIMMS Admission, the
-scraper clears any Select All state and
+days back plus today, for 31 calendar days total. For NIMMS Multi super
+speciality hospital Admission, the scraper clears any Select All state and
 verifies the selected visit-type checkboxes both before and after Search,
 refusing to export if the state changes. It also records a header-only report
 when a successful search returns no data, so a complete daily batch can still
@@ -136,7 +152,9 @@ revenue and charts.
 After each complete hospital scrape, the scraper also saves the current date
 from that report window. Daily workbooks are written to
 `C:\Users\ASUS\Desktop\Hospital Daily Archives` by default, named by archive
-date, and contain exactly two sheets: **NIMMS Hospital** and **Surya Hospital**.
+date, and contain exactly two sheets: **NIMMS Multi Super Speciality** and
+**Surya Hospital**. The NIMMS sheet title is shortened to fit Excel's
+31-character worksheet-title limit.
 Each sheet combines that hospital's Admission, Discharge, and Service rows;
 the `Report Type` column distinguishes them. Re-running a hospital for the
 same date replaces only that hospital's sheet. Set
@@ -151,8 +169,8 @@ SURYA_SITE_PASSWORD=...
 
 The default dashboard path is
 `C:\Users\ASUS\Downloads\rishu (2)\rishu`; set `DASHBOARD_APP_DIR` if the
-project is installed elsewhere. NIMMS reports default to
-`C:\Users\ASUS\Desktop\nvos_to_db`; Surya reports default to
+project is installed elsewhere. NIMMS Multi Super Speciality Hospital reports
+default to `C:\Users\ASUS\Desktop\nvos_to_db`; Surya reports default to
 `C:\Users\ASUS\Desktop\ns to sdb`. Set `DASHBOARD_SCRAPER_FOLDER` or
 `SURYA_SCRAPER_FOLDER` in both the dashboard and scheduled-task environments
 if either folder is moved. A `SCRAPER_HOSPITAL` value explicitly set in the

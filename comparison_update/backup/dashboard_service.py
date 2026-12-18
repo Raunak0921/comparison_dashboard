@@ -1570,7 +1570,7 @@ def _get_comparison_cached(selected_hospital, serialized_filters, version):
     if labels[0] == labels[1]:
         labels = [f"{labels[0]} · Period 1", f"{labels[1]} · Period 2"]
 
-    if selected_hospital == "NIMMS Hospital":
+    if selected_hospital == "NIMMS Multi Super Speciality Hospital":
         beds = 50
     elif selected_hospital == "All Hospitals":
         beds = 205
@@ -1929,7 +1929,7 @@ def upload_excel(filename, file_bytes):
 
     filename_lower = filename.casefold()
     if "nimms" in filename_lower:
-        hospital_name = "NIMMS Hospital"
+        hospital_name = "NIMMS Multi Super Speciality Hospital"
     elif "surya" in filename_lower:
         hospital_name = "Surya Hospital"
     else:

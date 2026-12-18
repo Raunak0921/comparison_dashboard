@@ -14,10 +14,23 @@
   const moneyFormat = new Intl.NumberFormat("en-IN", {
     style: "currency",
     currency: "INR",
-    maximumFractionDigits: 7,
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 0,
   });
-  const formatMoney = (value) =>
-    `${moneyFormat.format((Number(value) || 0) / 10000000)} Cr`;
+  const croreMoneyFormat = new Intl.NumberFormat("en-IN", {
+    style: "currency",
+    currency: "INR",
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+  });
+  const formatActualMoney = (value) => moneyFormat.format(Number(value) || 0);
+  const formatMoney = (value) => {
+    const amount = Number(value) || 0;
+    if (Math.abs(amount) >= 100000) {
+      return `${croreMoneyFormat.format(amount / 10000000)} Cr`;
+    }
+    return moneyFormat.format(amount);
+  };
   const formatNumber = (value) => numberFormat.format(Number(value) || 0);
   const inclusiveDays = (start, end) => {
     if (!start || !end) return 0;
@@ -82,12 +95,30 @@
   function csvDate(value) {
     const text = String(value || "").trim();
     const iso = text.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
-    if (iso) {
-      return `${iso[1]}-${iso[2].padStart(2, "0")}-${iso[3].padStart(2, "0")}`;
-    }
+    if (iso) return validatedCsvDate(iso[1], iso[2], iso[3]);
     const dayFirst = text.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
     if (!dayFirst) return "";
-    return `${dayFirst[3]}-${dayFirst[2].padStart(2, "0")}-${dayFirst[1].padStart(2, "0")}`;
+    return validatedCsvDate(dayFirst[3], dayFirst[2], dayFirst[1]);
+  }
+
+  function validatedCsvDate(yearText, monthText, dayText) {
+    const year = Number(yearText);
+    const month = Number(monthText);
+    const day = Number(dayText);
+    if (!year || month < 1 || month > 12 || day < 1 || day > 31) return "";
+    const parsed = new Date(0);
+    parsed.setUTCHours(0, 0, 0, 0);
+    parsed.setUTCFullYear(year, month - 1, day);
+    if (
+      parsed.getUTCFullYear() !== year
+      || parsed.getUTCMonth() !== month - 1
+      || parsed.getUTCDate() !== day
+    ) return "";
+    return [
+      String(year).padStart(4, "0"),
+      String(month).padStart(2, "0"),
+      String(day).padStart(2, "0"),
+    ].join("-");
   }
 
   function csvNumber(value) {
@@ -113,20 +144,12 @@
     }));
 
     const patientTokens = new Map();
-    const latestAllowedDate = new Date();
-    latestAllowedDate.setDate(latestAllowedDate.getDate() + 366);
-    const latestAllowed = [
-      latestAllowedDate.getFullYear(),
-      String(latestAllowedDate.getMonth() + 1).padStart(2, "0"),
-      String(latestAllowedDate.getDate()).padStart(2, "0"),
-    ].join("-");
     const records = [];
     exports.forEach(([hospital, rows]) => {
       rows.forEach((row) => {
         const type = String(row.Type || "").trim().toLowerCase();
         if (!["opd", "service", "emergency", "daycare"].includes(type)) return;
         const date = csvDate(row["Service Date"]) || csvDate(row.DOA);
-        if (!date || date.slice(0, 4) < "2000" || date > latestAllowed) return;
         const typeLabel = type === "opd"
           ? "OPD" : `${type[0].toUpperCase()}${type.slice(1)}`;
         const uhid = String(row.UHID || "").trim();
@@ -246,8 +269,8 @@
         offlineRecords || [],
         offlineSnapshot.data.hospitals || [],
         hospital,
-        state.dateFilterApplied ? $("#startDate").value : range.start,
-        state.dateFilterApplied ? $("#endDate").value : range.end,
+        state.dateFilterApplied ? $("#startDate").value : null,
+        state.dateFilterApplied ? $("#endDate").value : null,
         range,
       );
       renderDashboard(state.data);
@@ -330,10 +353,18 @@
   }
 
   function offlineDateRange(records, hospital) {
+    const latestAllowedDate = new Date();
+    latestAllowedDate.setHours(0, 0, 0, 0);
+    latestAllowedDate.setDate(latestAllowedDate.getDate() + 366);
+    const latestAllowed = [
+      latestAllowedDate.getFullYear(),
+      String(latestAllowedDate.getMonth() + 1).padStart(2, "0"),
+      String(latestAllowedDate.getDate()).padStart(2, "0"),
+    ].join("-");
     const dates = records
       .filter((record) => hospital === "All Hospitals" || record.hospital === hospital)
       .map((record) => record.date)
-      .filter(Boolean)
+      .filter((date) => date && date.slice(0, 4) >= "2000" && date <= latestAllowed)
       .sort();
     return {
       start: dates[0] || null,
@@ -349,7 +380,8 @@
       (record) => (!startDate || record.date >= startDate)
         && (!endDate || record.date <= endDate),
     );
-    const periodDays = inclusiveDays(startDate, endDate);
+    const periodDays = inclusiveDays(startDate, endDate)
+      || inclusiveDays(dateRange.start, dateRange.end);
     const revenue = filtered.reduce(
       (sum, record) => sum + (Number(record.amount) || 0),
       0,
@@ -376,6 +408,7 @@
 
     const monthly = new Map();
     filtered.forEach((record) => {
+      if (!record.date) return;
       const month = record.date.slice(0, 7);
       monthly.set(month, (monthly.get(month) || 0) + (Number(record.amount) || 0));
     });
@@ -427,14 +460,24 @@
     const revenue = Number(kpis.opdRevenue) || 0;
     const services = Number(kpis.serviceCount) || Number(data.recordCount) || 0;
     $("#kpiRevenue").textContent = formatMoney(revenue);
+    $("#kpiRevenue").title = `Actual value: ${formatActualMoney(revenue)}`;
     $("#kpiRevenuePerDay").textContent = formatMoney(
       periodDays ? revenue / periodDays : 0,
     );
+    $("#kpiRevenuePerDay").title = `Actual value: ${
+      formatActualMoney(periodDays ? revenue / periodDays : 0)
+    }`;
     $("#kpiServicesPerDay").textContent = averageNumberFormat.format(
       periodDays ? services / periodDays : 0,
     );
     $("#kpiAverage").textContent = formatMoney(kpis.averageRevenuePerPatient);
+    $("#kpiAverage").title = `Actual value: ${
+      formatActualMoney(kpis.averageRevenuePerPatient)
+    }`;
     $("#kpiAverageService").textContent = formatMoney(kpis.averageRevenuePerService);
+    $("#kpiAverageService").title = `Actual value: ${
+      formatActualMoney(kpis.averageRevenuePerService)
+    }`;
 
     $("#dataRange").textContent = selectedStart && selectedEnd
       ? `${formatDate(selectedStart)} – ${formatDate(selectedEnd)}`
@@ -543,7 +586,8 @@
       track.className = "bar-track";
       const formattedValue = kind === "money" ? formatMoney(value) : formatNumber(value);
       const formattedShare = `${share.toFixed(1)}%`;
-      item.title = `${label.textContent}: ${formattedValue} (${formattedShare})`;
+      const actualValue = kind === "money" ? formatActualMoney(value) : formattedValue;
+      item.title = `${label.textContent}: ${actualValue} (${formattedShare})`;
       track.setAttribute("role", "img");
       track.setAttribute("aria-label", item.title);
       const fill = document.createElement("span");
@@ -576,6 +620,9 @@
     total.textContent = kind === "money"
       ? `Total: ${formatMoney(value)}`
       : `Total: ${formatNumber(value)} services`;
+    if (kind === "money") {
+      total.title = `Actual total: ${formatActualMoney(value)}`;
+    }
     container.append(total);
   }
 
@@ -590,8 +637,9 @@
       const [year, month] = row.label.split("-").map(Number);
       const item = document.createElement("div");
       item.className = "monthly-bar-item";
-      item.title = `${row.label}: ${formatMoney(value)}`;
-      item.setAttribute("aria-label", `${row.label}: ${formatMoney(value)}`);
+      const actualValue = formatActualMoney(value);
+      item.title = `${row.label}: ${actualValue}`;
+      item.setAttribute("aria-label", `${row.label}: ${actualValue}`);
       if (fullView) {
         const amount = document.createElement("strong");
         amount.className = "monthly-bar-value";

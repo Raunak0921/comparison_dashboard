@@ -52,7 +52,7 @@ DISCHARGE_URL = "https://nuvertos.com/his/reports/discharge"      # <-- confirm 
 SERVICE_URL = "https://nuvertos.com/his/reports/service"
 
 HOSPITAL_CONFIGS = {
-    "NIMMS Hospital": {
+    "NIMMS Multi Super Speciality Hospital": {
         "username_env": "SITE_USERNAME",
         "password_env": "SITE_PASSWORD",
         "folder_env": "DASHBOARD_SCRAPER_FOLDER",
@@ -67,6 +67,8 @@ HOSPITAL_CONFIGS = {
 }
 if HOSPITAL_OVERRIDE:
     requested_hospital = HOSPITAL_OVERRIDE.strip().casefold()
+    if requested_hospital == "nimms hospital":
+        requested_hospital = "nimms multi super speciality hospital"
     HOSPITALS_TO_RUN = [
         hospital
         for hospital in HOSPITAL_CONFIGS
@@ -74,7 +76,7 @@ if HOSPITAL_OVERRIDE:
     ]
     if not HOSPITALS_TO_RUN:
         raise ValueError(
-            "SCRAPER_HOSPITAL must be either NIMMS Hospital or Surya Hospital."
+            "SCRAPER_HOSPITAL must be either NIMMS Multi Super Speciality Hospital or Surya Hospital."
         )
 else:
     HOSPITALS_TO_RUN = list(HOSPITAL_CONFIGS)
@@ -663,7 +665,7 @@ def run_hospital(hospital_name):
             date_from,
             date_to,
             IPD_VISIT_TYPES,
-            clear_select_all=(hospital_name == "NIMMS Hospital"),
+            clear_select_all=(hospital_name == "NIMMS Multi Super Speciality Hospital"),
         ))
         report_paths.append(run_report(
             driver, wait, DISCHARGE_URL, "Discharge", date_from, date_to,

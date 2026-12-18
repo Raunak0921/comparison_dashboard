@@ -17,6 +17,9 @@ import pandas as pd
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+NIMMS_HOSPITAL_NAME = "NIMMS Multi Super Speciality Hospital"
+LEGACY_NIMMS_HOSPITAL_NAME = "NIMMS Hospital"
+PREVIOUS_NIMMS_HOSPITAL_NAME = "NIMMS Multi super speciality hospital"
 DATABASE_PATH = Path(
     os.environ.get("HOSPITAL_DB_PATH") or PROJECT_ROOT / "hospital_data.db"
 ).expanduser().resolve()
@@ -272,6 +275,21 @@ def init_database():
                 )
                 """
             )
+            for table in (
+                "hospital_data",
+                "raw_report_uploads",
+                "scraper_archive_days",
+                "scraper_import_state",
+            ):
+                connection.execute(
+                    f"UPDATE {table} SET hospital_name = ? "
+                    "WHERE hospital_name IN (?, ?)",
+                    (
+                        NIMMS_HOSPITAL_NAME,
+                        LEGACY_NIMMS_HOSPITAL_NAME,
+                        PREVIOUS_NIMMS_HOSPITAL_NAME,
+                    ),
+                )
             connection.execute("DROP INDEX IF EXISTS idx_hospital_data_dataset")
             connection.commit()
         _INITIALIZED_DATABASES.add(database_path)
@@ -399,6 +417,8 @@ def check_duplicate_upload(file_bytes, hospital_name):
 def save_hospital_data(df, hospital_name, source_file, file_bytes):
     if df is None or df.empty:
         raise ValueError("The uploaded Excel file is empty.")
+    if str(hospital_name).strip().casefold() == LEGACY_NIMMS_HOSPITAL_NAME.casefold():
+        hospital_name = NIMMS_HOSPITAL_NAME
 
     init_database()
     upload_hash = _upload_hash(file_bytes)
@@ -824,6 +844,11 @@ def raw_dataset_id(hospital_name):
     hospital_key = str(hospital_name).strip().casefold()
     if not hospital_key:
         raise ValueError("A hospital name is required.")
+    if hospital_key in {
+        NIMMS_HOSPITAL_NAME.casefold(),
+        PREVIOUS_NIMMS_HOSPITAL_NAME.casefold(),
+    }:
+        hospital_key = LEGACY_NIMMS_HOSPITAL_NAME.casefold()
     digest = hashlib.sha256(hospital_key.encode("utf-8")).hexdigest()
     return "raw-" + digest
 

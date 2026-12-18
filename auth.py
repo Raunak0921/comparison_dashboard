@@ -13,7 +13,7 @@ from pathlib import Path
 
 AUTH_DB_PATH = Path(__file__).resolve().parent / "dashboard_auth.db"
 SESSION_COOKIE = "dashboard_session"
-SESSION_LIFETIME_SECONDS = 8 * 60 * 60
+SESSION_LIFETIME_SECONDS = 30 * 24 * 60 * 60
 PASSWORD_ITERATIONS = 310_000
 _sessions = {}
 _sessions_lock = threading.Lock()
@@ -52,6 +52,19 @@ def initialize():
                 password_hash BLOB NOT NULL
             )
             """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS dashboard_sessions (
+                token_hash TEXT PRIMARY KEY,
+                username TEXT NOT NULL,
+                expires_at REAL NOT NULL
+            )
+            """
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_dashboard_sessions_expiry "
+            "ON dashboard_sessions (expires_at)"
         )
 
 
@@ -114,15 +127,27 @@ def verify_credentials(username, password):
 
 def create_session(username):
     token = secrets.token_urlsafe(32)
-    expires_at = time.monotonic() + SESSION_LIFETIME_SECONDS
+    expires_at = time.time() + SESSION_LIFETIME_SECONDS
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    initialize()
+    with _connect() as connection:
+        connection.execute(
+            "DELETE FROM dashboard_sessions WHERE expires_at <= ?",
+            (time.time(),),
+        )
+        connection.execute(
+            "INSERT INTO dashboard_sessions (token_hash, username, expires_at) "
+            "VALUES (?, ?, ?)",
+            (token_hash, username, expires_at),
+        )
     with _sessions_lock:
         _remove_expired_sessions()
-        _sessions[token] = (username, expires_at)
+        _sessions[token_hash] = (username, expires_at)
     return token
 
 
 def _remove_expired_sessions():
-    now = time.monotonic()
+    now = time.time()
     for token, (_, expires_at) in list(_sessions.items()):
         if expires_at <= now:
             del _sessions[token]
@@ -137,11 +162,32 @@ def username_from_cookie(cookie_header):
     morsel = cookie.get(SESSION_COOKIE)
     if morsel is None:
         return None
-    token = morsel.value
+    token_hash = hashlib.sha256(morsel.value.encode("utf-8")).hexdigest()
     with _sessions_lock:
         _remove_expired_sessions()
-        session = _sessions.get(token)
-    return session[0] if session else None
+        session = _sessions.get(token_hash)
+    if session:
+        return session[0]
+
+    initialize()
+    with _connect() as connection:
+        row = connection.execute(
+            "SELECT username, expires_at FROM dashboard_sessions "
+            "WHERE token_hash = ?",
+            (token_hash,),
+        ).fetchone()
+        if row is None:
+            return None
+        username, expires_at = row
+        if expires_at <= time.time():
+            connection.execute(
+                "DELETE FROM dashboard_sessions WHERE token_hash = ?",
+                (token_hash,),
+            )
+            return None
+    with _sessions_lock:
+        _sessions[token_hash] = (username, expires_at)
+    return username
 
 
 def destroy_session(cookie_header):
@@ -153,10 +199,19 @@ def destroy_session(cookie_header):
     morsel = cookie.get(SESSION_COOKIE)
     if morsel is None:
         return
+    token_hash = hashlib.sha256(morsel.value.encode("utf-8")).hexdigest()
     with _sessions_lock:
-        _sessions.pop(morsel.value, None)
-
+        _sessions.pop(token_hash, None)
+    initialize()
+    with _connect() as connection:
+        connection.execute(
+            "DELETE FROM dashboard_sessions WHERE token_hash = ?",
+            (token_hash,),
+        )
 
 def reset_sessions():
     with _sessions_lock:
         _sessions.clear()
+    initialize()
+    with _connect() as connection:
+        connection.execute("DELETE FROM dashboard_sessions")

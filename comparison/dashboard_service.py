@@ -35,10 +35,16 @@ _COMPARISON_FRAME_COLUMNS = (
     "settlement amount received available",
     "__settlement_amount_received_available", "Bed Days", "UHID",
     "Dept. Name", "Department", "Doctor Name", "Doctor", "Panel Name",
-    "Panel", "Room Category",
+    "Panel", "Source Panel Name", "Room Category",
 )
+_DASHBOARD_FRAME_COLUMNS = _COMPARISON_FRAME_COLUMNS
 _REPORT_UPLOAD_LOCK = threading.RLock()
-_KNOWN_HOSPITALS = ("NIMMS Hospital", "Surya Hospital", "Vedansh Hospital")
+_KNOWN_HOSPITALS = (
+    "NIMMS Multi Super Speciality Hospital",
+    "NIMMS Dadri",
+    "Surya Hospital",
+    "Vedansh Hospital",
+)
 _ROOM_CATEGORY_CAPACITY_ALIASES = {
     "general": "generalward",
     "generalward": "generalward",
@@ -73,17 +79,14 @@ _ROOM_CATEGORY_CAPACITY_ALIASES = {
 }
 _ROOM_CATEGORY_BED_CAPACITIES = {
     "suryahospital": {
-        "emergency": 16,
-        "generalward": 67,
-        "icu": 26,
-        "semiprivate": 25,
-        "private": 23,
-        "motherside": 2,
-        "nicu": 11,
-        "prepostward": 2,
-        "hdu": 5,
-        "picu": 3,
-        "daylasisroom": 2,
+        "generalward": 49,
+        "private": 10,
+        "semiprivate": 6,
+        "icu": 18,
+        "picu": 4,
+        "nicu": 7,
+        "prepostward": 5,
+        "daylasisroom": 1,
     },
     "nimmshospital": {
         "generalward": 18,
@@ -94,6 +97,7 @@ _ROOM_CATEGORY_BED_CAPACITIES = {
         "icu": 17,
         "nicu": 7,
     },
+    "nimmsdadri": {},
     "vedanshhospital": {
         "physioroom": 5,
         "emergency": 5,
@@ -116,7 +120,7 @@ def _room_category_capacity_key(value):
 
 def _room_category_hospital_key(value):
     key = re.sub(r"[^a-z0-9]", "", str(value).casefold())
-    if key.startswith("nimmshospital"):
+    if key.startswith(("nimmshospital", "nimmsmultisuperspecialityhospital")):
         return "nimmshospital"
     if key.startswith("vedanshhospital"):
         return "vedanshhospital"
@@ -442,7 +446,9 @@ def _cached_dataset_frame(dataset_id, version):
         None,
     )
     frame = hospital_preferences.apply_hospital_preferences(
-        backend.clean_data(database.load_hospital_data(dataset_id=dataset_id)),
+        backend.clean_data(database.load_hospital_data(
+            dataset_id=dataset_id, columns=_DASHBOARD_FRAME_COLUMNS,
+        )),
         hospital_name,
     )
     frame["__comparison_event_date"] = backend.comparison_event_dates(frame)
@@ -453,7 +459,10 @@ def _cached_dataset_frame(dataset_id, version):
 def _cached_hospital_frame(hospital_name, version):
     frame = hospital_preferences.apply_hospital_preferences(
         backend.clean_data(
-            database.load_hospital_data(hospital_name=hospital_name)
+            database.load_hospital_data(
+                hospital_name=hospital_name,
+                columns=_DASHBOARD_FRAME_COLUMNS,
+            )
         ),
         hospital_name,
     )
@@ -464,7 +473,9 @@ def _cached_hospital_frame(hospital_name, version):
 @lru_cache(maxsize=4)
 def _cached_master_frame(version):
     frame = hospital_preferences.apply_hospital_preferences(
-        backend.clean_data(database.load_all_hospital_data())
+        backend.clean_data(database.load_all_hospital_data(
+            columns=_DASHBOARD_FRAME_COLUMNS,
+        ))
     )
     frame["__comparison_event_date"] = backend.comparison_event_dates(frame)
     return frame
@@ -485,6 +496,23 @@ def _cached_comparison_frame(hospital_name, version):
     )
     if "hospital_name" not in frame:
         frame["hospital_name"] = hospital_name
+    frame["__comparison_event_date"] = backend.comparison_event_dates(frame)
+    return frame
+
+
+@lru_cache(maxsize=8)
+def _cached_source_panel_frame(hospital_name, version):
+    uploads = database.load_report_uploads(hospital_name, included_only=True)
+    if not uploads:
+        return pd.DataFrame()
+    frame, _ = report_combiner.combine_reports([
+        (upload["file_name"], upload["file_bytes"])
+        for upload in uploads
+    ])
+    if frame.empty:
+        return frame
+    frame = backend.clean_data(frame)
+    frame["hospital_name"] = hospital_name
     frame["__comparison_event_date"] = backend.comparison_event_dates(frame)
     return frame
 
@@ -720,6 +748,135 @@ def _dashboard_selected_days(frame, months=(), periods=(), start=None, end=None)
     return selected_days
 
 
+def _dashboard_hospital_kpis(
+    frame, months, periods, start_date, end_date, picker_today,
+):
+    if frame.empty or "hospital_name" not in frame:
+        return []
+
+    hospital_names = sorted(
+        name for name in (
+            frame["hospital_name"].dropna().astype(str).str.strip().unique()
+        )
+        if name and name != "Default Hospital"
+    )
+    summaries = []
+    for hospital_name in hospital_names:
+        hospital_frame = frame.loc[
+            frame["hospital_name"].fillna("").astype(str).str.strip().eq(hospital_name)
+        ].copy()
+        picker_range = _date_picker_options(
+            hospital_frame, today=picker_today,
+        )["dateRange"]
+        min_date = pd.Timestamp(picker_range["start"]) if picker_range["start"] else None
+        max_date = pd.Timestamp(picker_range["end"]) if picker_range["end"] else None
+        if start_date and end_date:
+            requested_start = pd.Timestamp(start_date)
+            requested_end = pd.Timestamp(end_date)
+            if (
+                min_date is None
+                or max_date is None
+                or requested_end < min_date
+                or requested_start > max_date
+            ):
+                zero_kpis = backend.calculate_dashboard_metrics(
+                    hospital_frame.iloc[0:0],
+                    hospital_name,
+                    requested_start,
+                    requested_end,
+                )
+                kpis = dict.fromkeys(zero_kpis, 0)
+                kpis.update(
+                    per_day_revenue=0,
+                    arpp=0,
+                    per_day_patient_charge=0,
+                )
+                summaries.append({
+                    "hasData": True,
+                    "dataset": {"hospital_name": hospital_name},
+                    "recordCount": 0,
+                    "kpis": kpis,
+                })
+                continue
+            selected_start = max(requested_start, min_date)
+            selected_end = min(requested_end, max_date)
+            ranged = backend.filter_comparison_range(
+                hospital_frame, selected_start, selected_end,
+            )
+        else:
+            selected_start, selected_end = min_date, max_date
+            ranged = hospital_frame
+
+        filtered = backend.apply_filters(
+            ranged, month=list(months), period=list(periods),
+        )
+        admission_rows = backend.admission_event_records(hospital_frame)
+        if start_date and end_date:
+            admission_rows = backend.filter_comparison_range(
+                admission_rows, selected_start, selected_end,
+            )
+        admission_rows = backend.apply_filters(
+            admission_rows, month=list(months), period=list(periods),
+        )
+        occupancy_rows = filtered.copy()
+        if selected_start is not None and selected_end is not None:
+            doa_dates = pd.to_datetime(occupancy_rows["DOA"], errors="coerce")
+            occupancy_rows.loc[
+                ~doa_dates.between(selected_start, selected_end).fillna(False), "DOA"
+            ] = pd.NaT
+        kpis = backend.calculate_dashboard_metrics(
+            occupancy_rows,
+            hospital_name,
+            selected_start,
+            selected_end,
+        )
+        kpis["admissions"] = len(admission_rows)
+        selected_days = (
+            _dashboard_selected_days(
+                filtered, months, periods, selected_start, selected_end,
+            )
+            if selected_start is not None and selected_end is not None
+            else 0
+        )
+        kpis["per_day_revenue"] = (
+            kpis["revenue"] / selected_days if selected_days else 0
+        )
+        monthly_target = backend.monthly_revenue_target(hospital_name)
+        if not start_date and min_date is None:
+            target_by_period = dict.fromkeys(backend.PERIOD_OPTIONS, 0.0)
+        elif not start_date:
+            target_by_period = _dashboard_target_by_period(
+                monthly_target,
+                min_date,
+                max_date,
+                months,
+                periods,
+            )
+        else:
+            target_by_period = _dashboard_target_for_range(
+                monthly_target,
+                selected_start,
+                selected_end,
+                months,
+                periods,
+            )
+        kpis["target"] = sum(target_by_period.values())
+        kpis["achievement"] = (
+            kpis["revenue"] / kpis["target"] * 100 if kpis["target"] else 0
+        )
+        kpis["arpp"] = _ratio(kpis["ipd_revenue"], kpis["discharges"])
+        kpis["per_day_patient_charge"] = _ratio(
+            kpis["revenue"], kpis["bed_days"],
+        )
+        summaries.append({
+            "hasData": True,
+            "dataset": {"hospital_name": hospital_name},
+            "recordCount": len(filtered),
+            "kpis": kpis,
+        })
+    return summaries
+
+
 def _dashboard_target_progress(frame, target_by_period, selected_periods=()):
     period_revenue = dict.fromkeys(backend.PERIOD_OPTIONS, 0.0)
     report_type = frame.get(
@@ -788,7 +945,18 @@ def _hospital_scope(frame, name):
     ]
 
 
-def dashboard_options():
+def dashboard_options(include_comparison=True):
+    datasets = _dataset_metadata()
+    return copy.deepcopy(
+        _cached_dashboard_options(
+            _data_version(datasets),
+            bool(include_comparison),
+        )
+    )
+
+
+@lru_cache(maxsize=8)
+def _cached_dashboard_options(version, include_comparison):
     database.init_database()
     datasets = _dataset_metadata()
     dataset_hospitals = {
@@ -833,7 +1001,8 @@ def dashboard_options():
             },
         )
 
-    result["comparison"] = _comparison_options_for_datasets(datasets)
+    if include_comparison:
+        result["comparison"] = _comparison_options_for_datasets(datasets)
     return _json_value(result)
 
 
@@ -1087,6 +1256,7 @@ def _dashboard_charts(frame, kpis, month_filter, monthly_target=None,
             frame,
             monthly_target=monthly_target or backend.DEFAULT_TARGET,
             selected_days=selected_days,
+            currency_unit="rupees",
         )
     return result
 
@@ -1103,6 +1273,11 @@ def get_dashboard(query):
         hospital_name = str(query["hospital"]).strip()
         if hospital_name.casefold() == "all hospitals":
             hospital_name = "All Hospitals"
+        elif (
+            hospital_name.casefold()
+            == database.LEGACY_NIMMS_HOSPITAL_NAME.casefold()
+        ):
+            hospital_name = database.NIMMS_HOSPITAL_NAME
     elif query.get("datasetId"):
         legacy_dataset_id = query["datasetId"]
         selected_dataset = next(
@@ -1152,6 +1327,35 @@ def get_dashboard(query):
         _data_version(datasets),
         pd.Timestamp.today().strftime("%Y-%m-%d"),
     )
+
+
+def get_dashboard_hospital_kpis(query):
+    dashboard = get_dashboard(query)
+    if not dashboard.get("hasData"):
+        return {"hospitalKpis": []}
+    if dashboard.get("dataset", {}).get("hospital_name") != "All Hospitals":
+        return {"hospitalKpis": []}
+
+    return copy.deepcopy(_cached_dashboard_hospital_kpis(
+        _data_version(_dataset_metadata()),
+        tuple(dashboard["filters"]["month"]),
+        tuple(dashboard["filters"]["period"]),
+        query.get("startDate") or "",
+        query.get("endDate") or "",
+        pd.Timestamp.today().strftime("%Y-%m-%d"),
+    ))
+
+
+@lru_cache(maxsize=24)
+def _cached_dashboard_hospital_kpis(
+    version, months, periods, start_date, end_date, picker_today,
+):
+    frame = _cached_master_frame(version)
+    return _json_value({
+        "hospitalKpis": _dashboard_hospital_kpis(
+            frame, months, periods, start_date, end_date, picker_today,
+        ),
+    })
 
 
 def get_room_category_dashboard(query):
@@ -1209,6 +1413,26 @@ def get_room_category_dashboard(query):
     discharges["Room Category"] = (
         discharges["Room Category"].fillna("").astype(str).str.strip()
     )
+    hospital_key = _room_category_hospital_key(hospital_name)
+    if hospital_key == "suryahospital":
+        surya_rows = pd.Series(True, index=discharges.index)
+    elif hospital_key == "allhospitals" and "hospital_name" in discharges:
+        surya_rows = discharges["hospital_name"].map(
+            _room_category_hospital_key
+        ).eq("suryahospital")
+    else:
+        surya_rows = pd.Series(False, index=discharges.index)
+    mother_side_rows = discharges["Room Category"].map(
+        _room_category_capacity_key
+    ).eq("motherside")
+    discharges.loc[surya_rows & mother_side_rows, "Room Category"] = "General Ward"
+    has_unallocated_room_capacity = (
+        hospital_key == "allhospitals"
+        and "hospital_name" in discharges
+        and discharges["hospital_name"].map(
+            _room_category_hospital_key
+        ).eq("nimmsdadri").any()
+    )
     discharges = discharges.loc[discharges["Room Category"].ne("")].copy()
     if discharges.empty:
         return {
@@ -1260,6 +1484,8 @@ def get_room_category_dashboard(query):
         category_bed_capacity = _room_category_bed_capacity(
             hospital_name, category
         )
+        if has_unallocated_room_capacity:
+            category_bed_capacity = None
         category_occupancy = (
             category_bed_days / (category_bed_capacity * selected_days) * 100
             if category_bed_capacity and selected_days else None
@@ -1340,12 +1566,18 @@ def get_room_category_dashboard(query):
     total_bed_days = float(bed_days.sum())
     capacity_available = (
         has_hospital_capacity
+        and not has_unallocated_room_capacity
         and selected_days > 0
         and all(item["bedCapacity"] is not None for item in category_kpis)
     )
     if not has_hospital_capacity:
         capacity_message = (
             "Room-category bed capacities are not configured for this hospital."
+        )
+    elif has_unallocated_room_capacity:
+        capacity_message = (
+            "NIMMS Dadri room-category bed counts are not configured. "
+            "Its total 50 beds are included in overall occupancy."
         )
     elif not capacity_available:
         capacity_message = (
@@ -1444,11 +1676,11 @@ def get_opd_services(query):
         & event_dates.dt.year.ge(2000)
         & event_dates.le(latest_plausible_date)
     )
-    hospital_opd = hospital_opd.loc[plausible_date_mask].copy()
-    hospital_opd["_opd_event_date"] = event_dates.loc[
-        plausible_date_mask
-    ].to_numpy()
-    available_dates = hospital_opd["_opd_event_date"].dropna()
+    hospital_opd = hospital_opd.copy()
+    hospital_opd["_opd_event_date"] = event_dates.to_numpy()
+    available_dates = hospital_opd.loc[
+        plausible_date_mask, "_opd_event_date"
+    ].dropna()
     date_range = {
         "start": available_dates.min().strftime("%Y-%m-%d")
         if not available_dates.empty else None,
@@ -1596,15 +1828,8 @@ def get_opd_services(query):
             )
 
         all_event_dates = backend.comparison_event_dates(all_opd)
-        all_plausible_dates = (
-            all_event_dates.notna()
-            & all_event_dates.dt.year.ge(2000)
-            & all_event_dates.le(latest_plausible_date)
-        )
-        export_rows = all_opd.loc[all_plausible_dates].copy()
-        export_rows["_opd_event_date"] = all_event_dates.loc[
-            all_plausible_dates
-        ].to_numpy()
+        export_rows = all_opd.copy()
+        export_rows["_opd_event_date"] = all_event_dates.to_numpy()
         export_amounts = backend.service_final_amounts(export_rows).to_numpy()
         patient_tokens = {}
         offline_records = []
@@ -1624,8 +1849,12 @@ def get_opd_services(query):
                 patient_id = patient_tokens[patient_key]
 
             amount = export_amounts[position]
+            event_date = row["_opd_event_date"]
             offline_records.append({
-                "date": row["_opd_event_date"].strftime("%Y-%m-%d"),
+                "date": (
+                    event_date.strftime("%Y-%m-%d")
+                    if pd.notna(event_date) else ""
+                ),
                 "hospital": hospital,
                 "amount": 0 if pd.isna(amount) else float(amount),
                 "type": value(row, "Type"),
@@ -1658,11 +1887,11 @@ def _get_dashboard_cached(
         None,
     )
     frame = (
-        _cached_dataset_frame(dataset_id, version).copy()
+        _cached_dataset_frame(dataset_id, version)
         if selected_dataset
-        else _cached_master_frame(version).copy()
+        else _cached_master_frame(version)
         if hospital_name == "All Hospitals"
-        else _cached_hospital_frame(hospital_name, version).copy()
+        else _cached_hospital_frame(hospital_name, version)
     )
     date_options = _date_picker_options(frame, today=picker_today)
     picker_range = date_options["dateRange"]
@@ -1769,7 +1998,7 @@ def _get_dashboard_cached(
     kpis["per_day_patient_charge"] = _ratio(
         kpis["revenue"], kpis["bed_days"]
     )
-    return _json_value({
+    result = {
         "hasData": True,
         "dataset": selected_dataset or {
                 "hospital_name": hospital_name,
@@ -1821,7 +2050,8 @@ def _get_dashboard_cached(
                 and not periods
             ),
         ),
-    })
+    }
+    return _json_value(result)
 
 
 def _comparison_period_frame(frame, filters, side):
@@ -1872,7 +2102,7 @@ def _comparison_period_frame(frame, filters, side):
 def warm_up():
     """Load and cache the data used by the first page view, off the request path."""
     try:
-        dashboard_options()
+        dashboard_options(include_comparison=False)
         comparison_options()
         _master_frame()
     except Exception:  # warming is only an optimisation
@@ -2052,12 +2282,14 @@ def _comparison_summary_data(metrics, mover_data, period_days):
 
 
 def _comparison_breakdown(first, second, labels, dimension, report_type,
-                          value_column=None, extra_filter=None,
+                          value_column=None, service_records_only=False,
                           consultation_only=False):
     grouped = []
     for frame in (first, second):
         rows = frame.copy()
-        if consultation_only:
+        if service_records_only:
+            rows = backend.opd_service_records(rows)
+        elif consultation_only:
             rows = backend.opd_consultation_records(rows)
         elif "Type" not in rows:
             rows = rows.iloc[0:0]
@@ -2066,8 +2298,6 @@ def _comparison_breakdown(first, second, labels, dimension, report_type,
                 rows["Type"].fillna("").astype(str).str.strip().str.casefold()
                 == report_type.casefold()
             ]
-        if extra_filter is not None:
-            rows = rows.loc[extra_filter(rows)]
         if rows.empty:
             grouped.append({})
             continue
@@ -2134,7 +2364,106 @@ def _comparison_total_revenue_rows(first, second, labels, dimension):
     ]
 
 
-def _comparison_panel_rows(first, second, labels):
+def _comparison_panel_category_details(first, second):
+    panel_metric_defaults = {
+        "IPD revenue": 0,
+        "Settlement received": 0,
+        "Cash due": 0,
+        "Credit due": 0,
+        "Collection": 0,
+        "Pending": 0,
+        "Total revenue": 0,
+        "IPD admissions": 0,
+        "IPD discharges": 0,
+        "OPD consultations": 0,
+        "OPD services": 0,
+    }
+    panel_performance_columns = {
+        "IPD revenue": "IPD Revenue",
+        "Settlement received": "Settlement Amount Received",
+        "Cash due": "Cash Due",
+        "Credit due": "Credit Due",
+        "Collection": "Collection",
+        "Pending": "Pending",
+    }
+    period_rows = []
+    for frame in (first, second):
+        if not {"Panel Name", "Source Panel Name"}.issubset(frame.columns):
+            period_rows.append({})
+            continue
+        categories = frame["Panel Name"].fillna("").astype(str).str.strip()
+        source_names = (
+            frame["Source Panel Name"].fillna("").astype(str).str.strip()
+        )
+        category_details = {}
+        for category in categories.unique():
+            if not category:
+                continue
+            category_rows = frame.loc[
+                categories.str.casefold().eq(category.casefold())
+                & source_names.ne("")
+            ].copy()
+            if category_rows.empty:
+                continue
+            category_rows["Panel Name"] = category_rows["Source Panel Name"]
+            details_by_name = {}
+            performance = backend.panel_performance_outstanding(category_rows)
+            for row in _records(performance):
+                details_by_name.setdefault(row["Panel"], {}).update({
+                    key: row.get(column, 0)
+                    for key, column in panel_performance_columns.items()
+                })
+            revenue_rows = _comparison_total_revenue_rows(
+                category_rows, category_rows, ["value", "value"], "Panel Name"
+            )
+            for row in revenue_rows:
+                details_by_name.setdefault(row["Panel Name"], {})[
+                    "Total revenue"
+                ] = row["value"]
+            for label, report_type, service_records_only, consultation_only in (
+                ("IPD admissions", "Admission", False, False),
+                ("IPD discharges", "Discharge", False, False),
+                ("OPD consultations", "OPD", False, True),
+                ("OPD services", "OPD", True, False),
+            ):
+                count_rows = _comparison_breakdown(
+                    category_rows,
+                    category_rows,
+                    ["value", "value"],
+                    "Panel Name",
+                    report_type,
+                    service_records_only=service_records_only,
+                    consultation_only=consultation_only,
+                )
+                for row in count_rows:
+                    details_by_name.setdefault(row["Panel Name"], {})[label] = (
+                        row["value"]
+                    )
+            category_details[category] = details_by_name
+        period_rows.append(category_details)
+
+    return {
+        category: [
+            {
+                "name": name,
+                "values": [
+                    {
+                        **panel_metric_defaults,
+                        **period.get(category, {}).get(name, {}),
+                    }
+                    for period in period_rows
+                ],
+            }
+            for name in sorted(
+                set(period_rows[0].get(category, {}))
+                | set(period_rows[1].get(category, {}))
+            )
+        ]
+        for category in sorted(set(period_rows[0]) | set(period_rows[1]))
+    }
+
+
+def _comparison_panel_rows(first, second, labels, category_details=None):
     panels = []
     for frame in (first, second):
         breakdown = backend.panel_performance_outstanding(frame)
@@ -2150,7 +2479,7 @@ def _comparison_panel_rows(first, second, labels):
         right_revenue = right.get("IPD Revenue", 0)
         left_credit = left.get("Credit Due", 0)
         right_credit = right.get("Credit Due", 0)
-        result.append({
+        panel_row = {
             "Panel": name,
             f"{labels[0]} IPD revenue": left_revenue,
             f"{labels[1]} IPD revenue": right_revenue,
@@ -2158,7 +2487,11 @@ def _comparison_panel_rows(first, second, labels):
             f"{labels[0]} credit due": left_credit,
             f"{labels[1]} credit due": right_credit,
             "Credit change": backend.comparison_change(right_credit, left_credit),
-        })
+        }
+        details = (category_details or {}).get(name)
+        if details:
+            panel_row["details"] = details
+        result.append(panel_row)
     result.sort(key=lambda item: item[f"{labels[1]} IPD revenue"], reverse=True)
     return result
 
@@ -2487,14 +2820,6 @@ def _comparison_count_trend(first, second, mode, filters, kind, title_name):
     }
 
 
-def _opd_service_mask(rows):
-    column = "Service Type" if "Service Type" in rows else "Service Name"
-    if column not in rows:
-        return pd.Series(False, index=rows.index)
-    values = rows[column].fillna("").astype(str).str.strip()
-    return values.ne("") & values.str.casefold().ne("consultation")
-
-
 def _comparison_chart_rows(first_rows, second_rows, limit=10):
     def values(rows):
         return {
@@ -2532,17 +2857,85 @@ def _full_opd_service_chart_rows(frame):
     return _records(grouped)
 
 
-def _comparison_mover_rows(rows, dimension, labels, value_columns=None):
-    return [
-        {
+def _comparison_mover_rows(
+    rows, dimension, labels, value_columns=None, category_details=None
+):
+    result = []
+    for row in rows or []:
+        mover = {
             "name": row.get(dimension) or "Unknown",
             "values": [
                 row.get(value_columns[index] if value_columns else label, 0)
                 for index, label in enumerate((labels[0], labels[-1]))
             ],
         }
-        for row in rows or []
-    ]
+        details = row.get("details") or (category_details or {}).get(
+            mover["name"]
+        )
+        if details:
+            mover["details"] = (
+                [
+                    {"name": name, "values": values}
+                    for name, values in sorted(details.items())
+                ]
+                if isinstance(details, dict)
+                else details
+            )
+        result.append(mover)
+    if category_details:
+        _ensure_panel_category_movers(
+            result, category_details, len(labels)
+        )
+    return result
+
+
+def _ensure_panel_category_movers(rows, details_by_category, period_count):
+    _attach_panel_category_details(rows, details_by_category)
+    present = {row.get("name") for row in rows}
+    for category, details_by_name in details_by_category.items():
+        if category in present or not details_by_name:
+            continue
+        rows.append({
+            "name": category,
+            "values": [0] * period_count,
+            "details": [
+                {"name": name, "values": values}
+                for name, values in sorted(details_by_name.items())
+            ],
+        })
+
+
+def _panel_details_by_name(category_details):
+    return {
+        category: {
+            detail["name"]: detail["values"]
+            for detail in details
+        }
+        for category, details in category_details.items()
+    }
+
+
+def _merge_panel_category_details(details, period_index, period_count, merged):
+    for detail in details:
+        name = detail.get("name")
+        if not name:
+            continue
+        values = merged.setdefault(name, [{} for _ in range(period_count)])
+        source_values = detail.get("values", [])
+        values[period_index] = source_values[0] if source_values else {}
+
+
+def _attach_panel_category_details(rows, details_by_category):
+    for row in rows:
+        details_by_name = details_by_category.get(row.get("name", ""))
+        if details_by_name:
+            if isinstance(details_by_name, dict):
+                row["details"] = [
+                    {"name": name, "values": values}
+                    for name, values in sorted(details_by_name.items())
+                ]
+            else:
+                row["details"] = details_by_name
 
 
 def _comparison_chart_totals(first_charts, second_charts):
@@ -2724,6 +3117,7 @@ def _hospital_comparison_result(
         mover_data[metric_key] = {}
         for dimension in ("departments", "doctors", "panels"):
             merged = {}
+            category_details_by_name = {}
             for hospital_index, (_, result) in enumerate(results):
                 rows = (
                     result.get("moverData", {})
@@ -2737,7 +3131,14 @@ def _hospital_comparison_result(
                     source_values = row.get("values", [])
                     value = source_values[0] if source_values else row.get("first", 0)
                     merged.setdefault(name, [0] * len(labels))[hospital_index] = value
-            mover_data[metric_key][dimension] = [
+                    if dimension == "panels":
+                        _merge_panel_category_details(
+                            row.get("details", []),
+                            hospital_index,
+                            len(labels),
+                            category_details_by_name.setdefault(name, {}),
+                        )
+            mover_rows = [
                 {
                     "name": name,
                     "values": values,
@@ -2746,6 +3147,11 @@ def _hospital_comparison_result(
                 }
                 for name, values in merged.items()
             ]
+            if dimension == "panels":
+                _attach_panel_category_details(
+                    mover_rows, category_details_by_name
+                )
+            mover_data[metric_key][dimension] = mover_rows
 
     trend_merges = {}
     for trend_name in ("admissions", "discharges", "opdConsultations", "revenue"):
@@ -3109,6 +3515,7 @@ def _comparison_period_breakdown(selected_hospital, filters, version):
         mover_data[metric_key] = {}
         for dimension, _ in dimensions.items():
             values_by_name = {}
+            category_details_by_name = {}
             for index, (_, result) in enumerate(results):
                 if result is None:
                     continue
@@ -3124,10 +3531,22 @@ def _comparison_period_breakdown(selected_hospital, filters, version):
                     values = values_by_name.setdefault(name, [0] * len(labels))
                     source_values = row.get("values", [])
                     values[index] = source_values[0] if source_values else 0
-            mover_data[metric_key][dimension] = [
+                    if dimension == "panels":
+                        _merge_panel_category_details(
+                            row.get("details", []),
+                            index,
+                            len(labels),
+                            category_details_by_name.setdefault(name, {}),
+                        )
+            mover_rows = [
                 {"name": name, "values": values}
                 for name, values in values_by_name.items()
             ]
+            if dimension == "panels":
+                _attach_panel_category_details(
+                    mover_rows, category_details_by_name
+                )
+            mover_data[metric_key][dimension] = mover_rows
 
     def merge_trend(name):
         period_mode = filters.get("compareBy") == "Period"
@@ -3487,6 +3906,30 @@ def _get_comparison_for_frame(
     if labels[0] == labels[1]:
         labels = [f"{labels[0]} · Period 1", f"{labels[1]} · Period 2"]
 
+    panel_source_frame = scoped
+    has_source_panel_names = (
+        "Source Panel Name" in panel_source_frame
+        and panel_source_frame["Source Panel Name"]
+        .fillna("")
+        .astype(str)
+        .str.strip()
+        .ne("")
+        .any()
+    )
+    if selected_hospital != "All Hospitals" and not has_source_panel_names:
+        raw_panel_frame = _cached_source_panel_frame(selected_hospital, version)
+        if not raw_panel_frame.empty:
+            panel_source_frame = raw_panel_frame
+    panel_category_details = {}
+    if not panel_source_frame.empty:
+        panel_category_details = _comparison_panel_category_details(
+            _comparison_period_frame(panel_source_frame, filters, "1"),
+            _comparison_period_frame(panel_source_frame, filters, "2"),
+        )
+    panel_comparison_rows = _comparison_panel_rows(
+        first, second, labels, panel_category_details
+    )
+
     beds = backend.total_beds_for_hospital(selected_hospital)
     monthly_target = backend.monthly_revenue_target(selected_hospital)
     left_ranges = (
@@ -3585,7 +4028,7 @@ def _get_comparison_for_frame(
         dimension_key: _comparison_mover_rows(
             _comparison_breakdown(
                 first, second, labels, column, "OPD",
-                extra_filter=_opd_service_mask,
+                service_records_only=True,
             ),
             column,
             labels,
@@ -3608,6 +4051,13 @@ def _get_comparison_for_frame(
             ("panels", "Panel Name"),
         )
     }
+    panel_details_by_name = _panel_details_by_name(panel_category_details)
+    _ensure_panel_category_movers(
+        opd_service_mover_rows["panels"], panel_details_by_name, len(labels)
+    )
+    _ensure_panel_category_movers(
+        total_revenue_mover_rows["panels"], panel_details_by_name, len(labels)
+    )
     mover_data = {
         "opdServices": opd_service_mover_rows,
         "totalRevenue": total_revenue_mover_rows,
@@ -3619,7 +4069,7 @@ def _get_comparison_for_frame(
                 _records(doctor_rows), "Doctor", labels
             ),
             "panels": _comparison_mover_rows(
-                _comparison_panel_rows(first, second, labels),
+                panel_comparison_rows,
                 "Panel",
                 labels,
                 [f"{label} IPD revenue" for label in (labels[0], labels[-1])],
@@ -3633,7 +4083,8 @@ def _get_comparison_for_frame(
                 discharge_doctor_rows, "Doctor Name", labels
             ),
             "panels": _comparison_mover_rows(
-                discharge_panel_rows, "Panel Name", labels
+                discharge_panel_rows, "Panel Name", labels,
+                category_details=panel_details_by_name,
             ),
         },
         "ipdAdmissions": {
@@ -3644,7 +4095,8 @@ def _get_comparison_for_frame(
                 admission_doctor_rows, "Doctor Name", labels
             ),
             "panels": _comparison_mover_rows(
-                admission_panel_rows, "Panel Name", labels
+                admission_panel_rows, "Panel Name", labels,
+                category_details=panel_details_by_name,
             ),
         },
         "opdConsultations": {
@@ -3655,7 +4107,8 @@ def _get_comparison_for_frame(
                 opd_doctor_rows, "Doctor Name", labels
             ),
             "panels": _comparison_mover_rows(
-                opd_panel_rows, "Panel Name", labels
+                opd_panel_rows, "Panel Name", labels,
+                category_details=panel_details_by_name,
             ),
         },
     }
@@ -3778,7 +4231,7 @@ def _get_comparison_for_frame(
         "admissionDoctors": admission_doctor_rows,
         "opdDoctors": opd_doctor_rows,
         "opdDepartments": opd_department_rows,
-        "panels": _comparison_panel_rows(first, second, labels),
+        "panels": panel_comparison_rows,
         "services": _comparison_service_rows(first, second, labels),
         "moverData": mover_data,
         "managementInsights": {
@@ -3936,6 +4389,8 @@ def _hospital_for_upload(filename, hospital_name=None):
         selected = str(hospital_name).strip()
         if not selected:
             raise ValueError("Choose a hospital for this upload.")
+        if selected.casefold() == database.LEGACY_NIMMS_HOSPITAL_NAME.casefold():
+            return database.NIMMS_HOSPITAL_NAME
         if selected == "Default Hospital":
             raise ValueError("Choose a valid hospital; Default Hospital is not supported.")
         if len(selected) > 200:
@@ -3943,7 +4398,7 @@ def _hospital_for_upload(filename, hospital_name=None):
         return selected
     filename_lower = filename.casefold()
     if "nimms" in filename_lower:
-        return "NIMMS Hospital"
+        return "NIMMS Multi Super Speciality Hospital"
     if "surya" in filename_lower:
         return "Surya Hospital"
     raise ValueError("Choose a valid hospital; unrecognized hospital names are not supported.")
@@ -4306,7 +4761,10 @@ def _invalidate_data_caches():
         _cached_hospital_frame,
         _cached_master_frame,
         _cached_comparison_frame,
+        _cached_source_panel_frame,
         _get_dashboard_cached,
+        _cached_dashboard_options,
+        _cached_dashboard_hospital_kpis,
         _cached_comparison_options,
         _get_comparison_cached,
     ):

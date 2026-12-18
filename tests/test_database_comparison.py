@@ -33,7 +33,7 @@ class DatabaseComparisonPipelineTests(unittest.TestCase):
             {"Type": "Admission", "DOA": "06/01/2025", "DOD": None, "Month": "January", "Service Final Amount": 500},
         ])
         database.save_hospital_data(
-            other_hospital, "NIMMS Hospital", "nimms.xlsx", b"nimms-upload"
+            other_hospital, "NIMMS Multi Super Speciality Hospital", "nimms.xlsx", b"nimms-upload"
         )
 
     def tearDown(self):
@@ -42,6 +42,71 @@ class DatabaseComparisonPipelineTests(unittest.TestCase):
 
     def load_master(self):
         return backend.clean_data(database.load_all_hospital_data())
+
+    def test_legacy_nimms_names_migrate_and_keep_raw_dataset_id(self):
+        legacy_name = database.LEGACY_NIMMS_HOSPITAL_NAME
+        current_name = database.NIMMS_HOSPITAL_NAME
+        with database._connect() as connection:
+            connection.execute(
+                "UPDATE hospital_data SET hospital_name = ? WHERE hospital_name = ?",
+                (database.PREVIOUS_NIMMS_HOSPITAL_NAME, current_name),
+            )
+            connection.execute(
+                """
+                INSERT INTO raw_report_uploads (
+                    upload_id, hospital_name, file_name, kind, content_hash,
+                    uploaded_at, storage_path, file_size
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                ("legacy-upload", legacy_name, "report.csv", "Admission",
+                 "legacy-hash", "2026-01-01", "unused", 1),
+            )
+            connection.execute(
+                """
+                INSERT INTO scraper_archive_days (
+                    hospital_name, event_date, dataset_id, storage_path,
+                    content_hash, row_count, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (database.PREVIOUS_NIMMS_HOSPITAL_NAME, "2026-01-01", "legacy-dataset", "unused",
+                 "legacy-hash", 1, "2026-01-01"),
+            )
+            connection.execute(
+                """
+                INSERT INTO scraper_import_state (
+                    hospital_name, as_of_date, cutoff_date, imported_at,
+                    source_files, active_row_count, archived_row_count
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (database.PREVIOUS_NIMMS_HOSPITAL_NAME, "2026-01-01", "2025-12-01", "2026-01-01",
+                 "[]", 1, 0),
+            )
+            connection.commit()
+
+        database._INITIALIZED_DATABASES.discard(
+            Path(database.DATABASE_PATH).resolve()
+        )
+        database.init_database()
+
+        with database._connect() as connection:
+            for table, column in (
+                ("hospital_data", "hospital_name"),
+                ("raw_report_uploads", "hospital_name"),
+                ("scraper_archive_days", "hospital_name"),
+                ("scraper_import_state", "hospital_name"),
+            ):
+                names = {
+                    row[0] for row in connection.execute(
+                        f"SELECT DISTINCT {column} FROM {table}"
+                    )
+                }
+                self.assertIn(current_name, names)
+                self.assertNotIn(legacy_name, names)
+                self.assertNotIn(database.PREVIOUS_NIMMS_HOSPITAL_NAME, names)
+        self.assertEqual(
+            database.raw_dataset_id(current_name),
+            database.raw_dataset_id(legacy_name),
+        )
 
     def test_legacy_combined_opd_rows_migrate_to_service_type_and_date(self):
         result = database.save_hospital_data(
@@ -121,7 +186,7 @@ class DatabaseComparisonPipelineTests(unittest.TestCase):
     def test_loader_combines_datasets_and_refreshes_after_upload(self):
         master = self.load_master()
         self.assertEqual(len(master), len(self.records) + 1)
-        self.assertEqual(set(master["hospital_name"]), {"Surya Hospital", "NIMMS Hospital"})
+        self.assertEqual(set(master["hospital_name"]), {"Surya Hospital", "NIMMS Multi Super Speciality Hospital"})
 
         added = pd.DataFrame([
             {"Type": "Admission", "DOA": "05/01/2026", "DOD": None, "Month": "January", "Service Final Amount": 700},
@@ -231,7 +296,7 @@ class DatabaseComparisonPipelineTests(unittest.TestCase):
         self.assertEqual(len(date_range), 4)
 
         surya = master.loc[master["hospital_name"] == "Surya Hospital"]
-        nimms = master.loc[master["hospital_name"] == "NIMMS Hospital"]
+        nimms = master.loc[master["hospital_name"] == "NIMMS Multi Super Speciality Hospital"]
         self.assertEqual(len(surya), len(self.records))
         self.assertEqual(len(nimms), 1)
         self.assertEqual(
