@@ -600,9 +600,7 @@ function bindEvents() {
     }
     if ($("#upload-management").open) await loadUploads();
     const activeView = document.querySelector(".view-tab.is-active")?.dataset.view;
-    if (activeView === "room-category") {
-      await loadRoomCategoryDashboard();
-    } else if (activeView === "overview") {
+    if (activeView === "room-category" || activeView === "overview") {
       await loadDashboard();
     }
   });

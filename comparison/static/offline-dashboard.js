@@ -31,7 +31,7 @@ const OFFLINE_HOSPITAL_BED_CAPACITIES = {
   suryahospital: {
     total: 100,
     categories: {
-      generalward: 49, private: 10, semiprivate: 6, icu: 18,
+      generalward: 42, private: 10, semiprivate: 6, icu: 25,
       picu: 4, nicu: 7, prepostward: 5, daylasisroom: 1,
     },
   },
@@ -42,7 +42,13 @@ const OFFLINE_HOSPITAL_BED_CAPACITIES = {
       picu: 1, icu: 17, nicu: 7,
     },
   },
-  nimmsdadri: { total: 50, categories: {} },
+  nimmsdadri: {
+    total: 50,
+    categories: {
+      generalward: 9, emergency: 5, private: 5, semiprivate: 6,
+      hdu: 4, picu: 5, nicu: 16,
+    },
+  },
   vedanshhospital: {
     total: 90,
     categories: {
@@ -868,11 +874,22 @@ function offlineRoomCategoryDashboard(query) {
       ];
       const isSurya = offlineHospitalCapacityKey(dataset?.hospital_name)
         === "suryahospital";
+      const isDadri = offlineHospitalCapacityKey(dataset?.hospital_name)
+        === "nimmsdadri";
       const categoryKey = roomCategory.toLowerCase().replace(/[^a-z0-9]/g, "");
+      let normalizedRoomCategory = roomCategory;
+      if (isSurya && ["motherside", "hdu", "hduward"].includes(categoryKey)) {
+        normalizedRoomCategory = "General Ward";
+      } else if (isDadri && [
+        "daycare", "generalward1st", "generalward2nd",
+      ].includes(categoryKey)) {
+        normalizedRoomCategory = "General Ward";
+      } else if (isDadri && categoryKey === "economy12hr") {
+        normalizedRoomCategory = "Emergency";
+      }
       return {
         row,
-        roomCategory: isSurya && categoryKey === "motherside"
-          ? "General Ward" : roomCategory,
+        roomCategory: normalizedRoomCategory,
         department: String(offlineField(row, "department") || "").trim()
           || "Unknown / Not Assigned",
         patientKey: String(offlineField(row, "patientKey") || `row:${index}`),
@@ -907,12 +924,6 @@ function offlineRoomCategoryDashboard(query) {
   const dischargeCounts = new Map();
   const totalPatients = discharges.length;
   const hasHospitalCapacity = offlineHasHospitalBedCapacity(hospital);
-  const hasUnallocatedRoomCapacity = hospital === "All Hospitals"
-    && discharges.some(({ row }) => (
-      offlineHospitalCapacityKey(
-        window.__OFFLINE_DATA__.datasets[row[0]]?.hospital_name,
-      ) === "nimmsdadri"
-    ));
   const selectedDays = start && end
     ? Math.floor((Date.parse(end) - Date.parse(start)) / 86400000) + 1
     : 0;
@@ -955,7 +966,6 @@ function offlineRoomCategoryDashboard(query) {
     let categoryBedCapacity = offlineRoomCategoryBedCapacity(
       hospital, roomCategory,
     );
-    if (hasUnallocatedRoomCapacity) categoryBedCapacity = null;
     categoryKpis.push({
       roomCategory,
       occupancy: categoryBedCapacity && selectedDays > 0
@@ -974,12 +984,9 @@ function offlineRoomCategoryDashboard(query) {
   });
 
   const capacityAvailable = hasHospitalCapacity
-    && !hasUnallocatedRoomCapacity
     && selectedDays > 0
     && categoryKpis.every((category) => category.bedCapacity !== null);
-  const capacityMessage = hasUnallocatedRoomCapacity
-    ? "NIMMS Dadri room-category bed counts are not configured. Its total 50 beds are included in overall occupancy."
-    : !hasHospitalCapacity
+  const capacityMessage = !hasHospitalCapacity
     ? "Room-category bed capacities are not configured for this hospital."
     : capacityAvailable
       ? "Occupancy is calculated from reported bed days, room-category bed capacity, and the selected date range."

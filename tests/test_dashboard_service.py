@@ -400,11 +400,11 @@ class WebDashboardServiceTests(unittest.TestCase):
         }
         self.assertEqual(set(category_kpis), {"General Ward", "Private Ward"})
         general_ward = category_kpis["General Ward"]
-        self.assertEqual(general_ward["bedCapacity"], 49)
+        self.assertEqual(general_ward["bedCapacity"], 42)
         self.assertAlmostEqual(
-            general_ward["bedAllocationPercentage"], 49 / 100 * 100
+            general_ward["bedAllocationPercentage"], 42 / 100 * 100
         )
-        self.assertAlmostEqual(general_ward["occupancy"], 7 / (49 * 31) * 100)
+        self.assertAlmostEqual(general_ward["occupancy"], 7 / (42 * 31) * 100)
         self.assertAlmostEqual(
             general_ward["occupancyContribution"], 7 / (100 * 31) * 100
         )
@@ -531,6 +531,12 @@ class WebDashboardServiceTests(unittest.TestCase):
                 "Room Category": "Mother Side", "Bed Days": 2,
                 "Service Final Amount": 200,
             },
+            {
+                "DOA": "2025-05-01", "DOD": "2025-05-01",
+                "Type": "Discharge", "UHID": "SURYA-HDU",
+                "Room Category": "HDU", "Bed Days": 5,
+                "Service Final Amount": 300,
+            },
         ])
         nimms_rows = pd.DataFrame([
             {
@@ -566,21 +572,23 @@ class WebDashboardServiceTests(unittest.TestCase):
         })
 
         self.assertEqual(surya["roomCategories"], ["General Ward"])
-        self.assertEqual(surya["categoryKpis"][0]["patients"], 2)
-        self.assertEqual(surya["categoryKpis"][0]["bedDays"], 3)
+        self.assertEqual(surya["categoryKpis"][0]["patients"], 3)
+        self.assertEqual(surya["categoryKpis"][0]["bedDays"], 8)
         self.assertEqual(nimms["roomCategories"], ["Mother Side"])
         all_categories = {
             item["roomCategory"]: item["patients"]
             for item in all_hospitals["categoryKpis"]
         }
-        self.assertEqual(all_categories, {"General Ward": 2, "Mother Side": 1})
+        self.assertEqual(all_categories, {
+            "General Ward": 3, "Mother Side": 1,
+        })
 
     def test_room_category_occupancy_uses_configured_surya_beds(self):
         capacities = {
-            "General Ward": 49,
+            "General Ward": 42,
             "Private": 10,
             "Semi Private": 6,
-            "ICU": 18,
+            "ICU": 25,
             "PICU": 4,
             "NICU": 7,
             "Pre-Post Ward": 5,
@@ -639,13 +647,13 @@ class WebDashboardServiceTests(unittest.TestCase):
             dashboard_service._room_category_bed_capacity(
                 "All Hospitals", "General Ward"
             ),
-            87,
+            89,
         )
         self.assertEqual(
             dashboard_service._room_category_bed_capacity(
                 "All Hospitals", "Private Ward"
             ),
-            32,
+            37,
         )
         self.assertAlmostEqual(
             all_hospitals["kpis"]["occupancy"],
@@ -3722,9 +3730,14 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertEqual(backend.monthly_revenue_target("Surya Hospital"), 50_000_000)
         self.assertEqual(backend.monthly_revenue_target("All Hospitals"), 85_500_000)
 
-    def test_nimms_dadri_total_beds_work_without_room_allocations(self):
-        database.save_hospital_data(
-            pd.DataFrame([{
+    def test_nimms_dadri_room_capacities_and_category_merges(self):
+        source_categories = [
+            "NICU", "PICU", "HDU", "Semi Private", "Private",
+            "General Ward", "Emergency", "Daycare", "General Ward 1st",
+            "General Ward 2nd", "Economy@12hr",
+        ]
+        rows = pd.DataFrame([
+            {
                 "DOA": "2025-05-01",
                 "DOD": "2025-05-01",
                 "Month": "May",
@@ -3736,29 +3749,91 @@ class WebDashboardServiceTests(unittest.TestCase):
                 "Service Final Amount": 100,
                 "Cash Due": 0,
                 "Credit Due": 0,
-                "Bed Days": 50,
-                "Room Category": "General Ward",
-                "UHID": "DADRI-ROOM-1",
-            }]),
+                "Bed Days": 1,
+                "Room Category": category,
+                "UHID": f"DADRI-{index}",
+            }
+            for index, category in enumerate(source_categories)
+        ])
+        database.save_hospital_data(
+            rows,
             "NIMMS Dadri",
-            "nimms-dadri.xlsx",
+            "nimms-dadri-room-capacity.xlsx",
             b"nimms-dadri-room-capacity",
         )
 
         selected = dashboard_service.get_room_category_dashboard({
             "hospital": "NIMMS Dadri",
+            "startDate": "2025-05-01",
+            "endDate": "2025-05-01",
         })
         all_hospitals = dashboard_service.get_room_category_dashboard({
             "hospital": "All Hospitals",
+            "startDate": "2025-05-01",
+            "endDate": "2025-05-01",
         })
 
+        capacities = {
+            item["roomCategory"]: item["bedCapacity"]
+            for item in selected["categoryKpis"]
+        }
+        self.assertEqual(capacities, {
+            "General Ward": 9,
+            "Emergency": 5,
+            "NICU": 16,
+            "PICU": 5,
+            "HDU": 4,
+            "Semi Private": 6,
+            "Private": 5,
+        })
+        self.assertEqual(sum(capacities.values()), 50)
         self.assertEqual(selected["bedCapacity"], 50)
-        self.assertEqual(selected["kpis"]["occupancy"], 100)
-        self.assertFalse(selected["capacityAvailable"])
-        self.assertIsNone(selected["categoryKpis"][0]["bedCapacity"])
+        self.assertTrue(selected["capacityAvailable"])
+        category_patients = {
+            item["roomCategory"]: item["patients"]
+            for item in selected["categoryKpis"]
+        }
+        self.assertEqual(category_patients["General Ward"], 4)
+        self.assertEqual(category_patients["Emergency"], 2)
         self.assertEqual(all_hospitals["bedCapacity"], 301)
-        self.assertFalse(all_hospitals["capacityAvailable"])
-        self.assertIsNone(all_hospitals["categoryKpis"][0]["occupancy"])
+        self.assertTrue(all_hospitals["capacityAvailable"])
+        self.assertEqual(
+            dashboard_service._room_category_bed_capacity(
+                "All Hospitals", "General Ward"
+            ),
+            89,
+        )
+        self.assertEqual(
+            dashboard_service._room_category_bed_capacity(
+                "All Hospitals", "Emergency"
+            ),
+            10,
+        )
+
+    def test_nimms_dadri_unconfigured_room_category_keeps_its_name(self):
+        database.save_hospital_data(
+            pd.DataFrame([{
+                "DOA": "2025-05-01",
+                "DOD": "2025-05-01",
+                "Type": "Discharge",
+                "Bed Days": 1,
+                "Room Category": "Recovery Bay",
+                "UHID": "DADRI-OTHER-1",
+            }]),
+            "NIMMS Dadri",
+            "nimms-dadri-other-room.xlsx",
+            b"nimms-dadri-other-room",
+        )
+
+        result = dashboard_service.get_room_category_dashboard({
+            "hospital": "NIMMS Dadri",
+            "startDate": "2025-05-01",
+            "endDate": "2025-05-01",
+        })
+
+        self.assertEqual(result["roomCategories"], ["Recovery Bay"])
+        self.assertIsNone(result["categoryKpis"][0]["bedCapacity"])
+        self.assertFalse(result["capacityAvailable"])
 
     def test_upload_excel_validates_and_saves_workbook(self):
         workbook = BytesIO()

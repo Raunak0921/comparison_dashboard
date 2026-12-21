@@ -79,10 +79,10 @@ _ROOM_CATEGORY_CAPACITY_ALIASES = {
 }
 _ROOM_CATEGORY_BED_CAPACITIES = {
     "suryahospital": {
-        "generalward": 49,
+        "generalward": 42,
         "private": 10,
         "semiprivate": 6,
-        "icu": 18,
+        "icu": 25,
         "picu": 4,
         "nicu": 7,
         "prepostward": 5,
@@ -97,7 +97,15 @@ _ROOM_CATEGORY_BED_CAPACITIES = {
         "icu": 17,
         "nicu": 7,
     },
-    "nimmsdadri": {},
+    "nimmsdadri": {
+        "generalward": 9,
+        "emergency": 5,
+        "private": 5,
+        "semiprivate": 6,
+        "hdu": 4,
+        "picu": 5,
+        "nicu": 16,
+    },
     "vedanshhospital": {
         "physioroom": 5,
         "emergency": 5,
@@ -1422,17 +1430,31 @@ def get_room_category_dashboard(query):
         ).eq("suryahospital")
     else:
         surya_rows = pd.Series(False, index=discharges.index)
+    if hospital_key == "nimmsdadri":
+        dadri_rows = pd.Series(True, index=discharges.index)
+    elif hospital_key == "allhospitals" and "hospital_name" in discharges:
+        dadri_rows = discharges["hospital_name"].map(
+            _room_category_hospital_key
+        ).eq("nimmsdadri")
+    else:
+        dadri_rows = pd.Series(False, index=discharges.index)
     mother_side_rows = discharges["Room Category"].map(
         _room_category_capacity_key
     ).eq("motherside")
     discharges.loc[surya_rows & mother_side_rows, "Room Category"] = "General Ward"
-    has_unallocated_room_capacity = (
-        hospital_key == "allhospitals"
-        and "hospital_name" in discharges
-        and discharges["hospital_name"].map(
-            _room_category_hospital_key
-        ).eq("nimmsdadri").any()
+    hdu_rows = discharges["Room Category"].map(
+        _room_category_capacity_key
+    ).eq("hdu")
+    discharges.loc[surya_rows & hdu_rows, "Room Category"] = "General Ward"
+    dadri_category_keys = discharges["Room Category"].map(
+        _room_category_capacity_key
     )
+    dadri_general_rows = dadri_rows & dadri_category_keys.isin({
+        "daycare", "generalward1st", "generalward2nd",
+    })
+    dadri_emergency_rows = dadri_rows & dadri_category_keys.eq("economy12hr")
+    discharges.loc[dadri_general_rows, "Room Category"] = "General Ward"
+    discharges.loc[dadri_emergency_rows, "Room Category"] = "Emergency"
     discharges = discharges.loc[discharges["Room Category"].ne("")].copy()
     if discharges.empty:
         return {
@@ -1484,8 +1506,6 @@ def get_room_category_dashboard(query):
         category_bed_capacity = _room_category_bed_capacity(
             hospital_name, category
         )
-        if has_unallocated_room_capacity:
-            category_bed_capacity = None
         category_occupancy = (
             category_bed_days / (category_bed_capacity * selected_days) * 100
             if category_bed_capacity and selected_days else None
@@ -1566,18 +1586,12 @@ def get_room_category_dashboard(query):
     total_bed_days = float(bed_days.sum())
     capacity_available = (
         has_hospital_capacity
-        and not has_unallocated_room_capacity
         and selected_days > 0
         and all(item["bedCapacity"] is not None for item in category_kpis)
     )
     if not has_hospital_capacity:
         capacity_message = (
             "Room-category bed capacities are not configured for this hospital."
-        )
-    elif has_unallocated_room_capacity:
-        capacity_message = (
-            "NIMMS Dadri room-category bed counts are not configured. "
-            "Its total 50 beds are included in overall occupancy."
         )
     elif not capacity_available:
         capacity_message = (

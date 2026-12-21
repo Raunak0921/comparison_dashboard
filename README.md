@@ -87,10 +87,13 @@ days, revenue, and department/doctor breakdowns. Occupancy uses reported bed
 days against the configured capacities: Surya Hospital has 100 beds, NIMMS
 Multi super speciality hospital has 61, NIMMS Dadri has 50, and Vedansh
 Hospital has 90. The All Hospitals view uses the combined 301 beds. NIMMS
-Dadri's room-category bed counts are not configured, so its overall occupancy
-uses 50 beds while room-category occupancy remains unavailable until those
-allocations are supplied. Room-category occupancy uses the supplied bed counts
-for configured hospitals and room categories. NIMMS Dadri and Vedansh Hospital
+Dadri's 50 beds are allocated as NICU 16, PICU 5, HDU 4, Semi Private 6,
+Private 5, General Ward 9, and Emergency 5. Dadri Daycare, General Ward 1st,
+and General Ward 2nd records are grouped under General Ward; Economy@12hr is
+grouped under Emergency. Other room categories retain their report names and
+have no configured capacity unless explicitly allocated. Room-category
+occupancy uses the supplied bed counts for configured hospitals and room
+categories. NIMMS Dadri and Vedansh Hospital
 each have a monthly revenue target of ₹5,000,000, included in the All Hospitals
 target. The per-room
 **Total Patients** KPI and its
