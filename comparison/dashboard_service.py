@@ -24,7 +24,7 @@ _OFFLINE_ROW_COLUMNS = [
     "Service Name", "Service Final Amount",
     "Cash Due", "Credit Due", "Bed Days", "Service Amount",
     "Settlement Amount Received", "Service Date",
-    "__settlement_amount_received_available",
+    "__settlement_amount_received_available", "File Id",
 ]
 _COMPARISON_FRAME_COLUMNS = (
     "hospital_name", "Type", "DOA", "DOD", "Service Date", "Month",
@@ -34,6 +34,7 @@ _COMPARISON_FRAME_COLUMNS = (
     "Settlement Amount Approved", "Settlement Amount Received",
     "settlement amount received available",
     "__settlement_amount_received_available", "Bed Days", "UHID",
+    "File Id",
     "Dept. Name", "Department", "Doctor Name", "Doctor", "Panel Name",
     "Panel", "Source Panel Name", "Room Category",
 )
@@ -1093,12 +1094,47 @@ def _sum_records(rows, column):
     )
 
 
+def _dashboard_tpa_source_panels(frame, bill_rows=None):
+    required = {"Type", "Panel Name", "Source Panel Name"}
+    if not required.issubset(frame.columns):
+        return []
+
+    report_types = frame["Type"].fillna("").astype(str).str.strip().str.casefold()
+    panel_names = frame["Panel Name"].fillna("").astype(str).str.strip()
+    tpa_rows = frame.loc[
+        report_types.eq("discharge") & panel_names.str.casefold().eq("tpa")
+    ].copy()
+    tpa_bill_rows = (
+        bill_rows.loc[
+            bill_rows["Panel Name"].fillna("").astype(str).str.strip()
+            .str.casefold().eq("tpa")
+        ].copy()
+        if bill_rows is not None and "Panel Name" in bill_rows
+        else pd.DataFrame()
+    )
+    if tpa_rows.empty and tpa_bill_rows.empty:
+        return []
+
+    for source_rows in (tpa_rows, tpa_bill_rows):
+        if source_rows.empty or "Source Panel Name" not in source_rows:
+            continue
+        source_names = (
+            source_rows["Source Panel Name"].fillna("").astype(str).str.strip()
+        )
+        source_rows["Panel Name"] = source_names.replace(
+            "", "Unknown / Not Assigned"
+        )
+    return _records(backend.panel_performance_outstanding(
+        tpa_rows, bill_rows=tpa_bill_rows,
+    ))
+
+
 def _dashboard_charts(frame, kpis, month_filter, monthly_target=None,
                       target_by_period=None, period_filter=(),
                       yearly_trends=False, selected_days=None,
                       admission_rows=None, monthly_trends=False,
                       flow_start_date=None, flow_end_date=None,
-                      include_insights=True):
+                      include_insights=True, panel_bill_rows=None):
     trend_rows = backend.daily_revenue(frame)
     granularity = (
         "yearly" if yearly_trends else
@@ -1151,7 +1187,16 @@ def _dashboard_charts(frame, kpis, month_filter, monthly_target=None,
     admission_breakdowns = backend.admission_uhid_breakdown(frame, admission_rows)
     ipd = backend.ipd_revenue_breakdown(frame)
     services = backend.opd_services_breakdown(frame)
-    panels = backend.panel_performance_outstanding(frame)
+    panels = backend.panel_performance_outstanding(
+        frame, bill_rows=panel_bill_rows,
+    )
+    panel_rows = _records(panels)
+    tpa_source_panels = _dashboard_tpa_source_panels(
+        frame, bill_rows=panel_bill_rows,
+    )
+    for panel in panel_rows:
+        if str(panel.get("Panel", "")).strip().casefold() == "tpa":
+            panel["sourcePanels"] = tpa_source_panels
     opd_breakdown = backend.opd_uhid_breakdown(frame)
 
     period_revenue = backend.period_revenue(frame, month=month_filter)
@@ -1199,7 +1244,7 @@ def _dashboard_charts(frame, kpis, month_filter, monthly_target=None,
             opd_breakdown["department"], "Dept. Name", "UHID Count"
         ),
         "opdServices": _group_top(services, "Service Name", "Count"),
-        "panels": _records(panels),
+        "panels": panel_rows,
         "periodRevenue": _records(
             period_revenue.rename(columns={"Period": "label", "Revenue": "value"})
         ),
@@ -1907,6 +1952,13 @@ def _get_dashboard_cached(
         if hospital_name == "All Hospitals"
         else _cached_hospital_frame(hospital_name, version)
     )
+    report_types = (
+        frame["Type"].fillna("").astype(str).str.strip().str.casefold()
+        if "Type" in frame.columns
+        else pd.Series("", index=frame.index, dtype="object")
+    )
+    panel_bill_rows = frame.loc[report_types.eq("bill")].copy()
+    frame = frame.loc[~report_types.eq("bill")].copy()
     date_options = _date_picker_options(frame, today=picker_today)
     picker_range = date_options["dateRange"]
     min_date = (
@@ -2063,6 +2115,7 @@ def _get_dashboard_cached(
                 and not months
                 and not periods
             ),
+            panel_bill_rows=panel_bill_rows,
         ),
     }
     return _json_value(result)

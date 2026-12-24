@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#102f49">
   <title>Vedansh Group of Hospitals · Executive Dashboard</title>
-  <link rel="stylesheet" href="/assets/dashboard.css?v=20261218-comparison-bar-sizing-v56">
-  <script src="/assets/dashboard.js?v=20261219-hospital-range-refresh-v78" defer></script>
+  <link rel="stylesheet" href="/assets/dashboard.css?v=20261221-panel-full-view-heading-v57">
+  <script src="/assets/dashboard.js?v=20261221-tpa-panel-footer-v80" defer></script>
   <link rel="stylesheet" href="/assets/prediction.css?v=20261218-prediction-layout-v1">
   <script src="/assets/prediction.js?v=20261218-prediction-kpi-filter-v4" defer></script>
 </head>
@@ -260,12 +260,14 @@
         <section class="dashboard-panel-performance">
           <article class="panel chart-card panel-performance-card">
             <div class="chart-heading">
-              <div><h3>Financial position by panel</h3></div>
-              <span class="legend">
-                <i class="legend-dot teal"></i>Revenue
-                <i class="legend-dot blue"></i>Settled
-                <i class="legend-dot orange"></i>Pending
-              </span>
+              <div class="panel-performance-heading-main">
+                <div><h3>Financial position by panel</h3></div>
+                <span class="legend">
+                  <i class="legend-dot teal"></i>Revenue
+                  <i class="legend-dot blue"></i>Settled
+                  <i class="legend-dot orange"></i>Pending
+                </span>
+              </div>
             </div>
             <div class="chart-wrap"><canvas id="panel-performance-chart" aria-label="Panel revenue, settled, and pending grouped bar chart"></canvas></div>
           </article>

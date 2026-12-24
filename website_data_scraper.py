@@ -617,8 +617,12 @@ def run_report(
     select_visit_type(driver, visit_types, clear_select_all=clear_select_all)
 
     has_data = click_search(driver, wait)
-    if clear_select_all:
-        _verify_visit_type_checkboxes(driver, visit_types)
+    _verify_visit_type_checkboxes(driver, visit_types)
+    logging.info(
+        "%s report search completed; rows_found=%s.",
+        report_name,
+        has_data,
+    )
     print(f"{report_name}: has_data -> {has_data}")
 
     if not has_data:
@@ -665,11 +669,11 @@ def run_hospital(hospital_name):
             date_from,
             date_to,
             IPD_VISIT_TYPES,
-            clear_select_all=(hospital_name == "NIMMS Multi Super Speciality Hospital"),
+            clear_select_all=True,
         ))
         report_paths.append(run_report(
             driver, wait, DISCHARGE_URL, "Discharge", date_from, date_to,
-            IPD_VISIT_TYPES
+            IPD_VISIT_TYPES, clear_select_all=True,
         ))
         report_paths.append(run_report(
             driver, wait, SERVICE_URL, "Service", date_from, date_to,
@@ -706,25 +710,6 @@ def run_hospital(hospital_name):
         sys.path.insert(0, DASHBOARD_APP_DIR)
         import scraper_importer
 
-        source_reports = [
-            (Path(path).name, Path(path).read_bytes())
-            for path in report_paths
-        ]
-        archive_result = scraper_importer.save_daily_scraper_archive(
-            HOSPITAL_NAME,
-            date_to.split(" ", 1)[0],
-            source_reports,
-        )
-        logging.info(
-            "Saved daily archive for %s: %s (%s rows).",
-            archive_result["hospital"],
-            archive_result["archive_path"],
-            archive_result["row_count"],
-        )
-        print(
-            f"Daily archive saved: {archive_result['archive_path']} "
-            f"({archive_result['row_count']} rows)."
-        )
         result = scraper_importer.import_scraper_folder(
             SAVE_FOLDER,
             hospital_name=HOSPITAL_NAME,

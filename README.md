@@ -152,17 +152,6 @@ It preserves Service Date and marks imported rows as `Type = Service`. This
 keeps service rows out of Admission counts and makes them available to OPD
 revenue and charts.
 
-After each complete hospital scrape, the scraper also saves the current date
-from that report window. Daily workbooks are written to
-`C:\Users\ASUS\Desktop\Hospital Daily Archives` by default, named by archive
-date, and contain exactly two sheets: **NIMMS Multi Super Speciality** and
-**Surya Hospital**. The NIMMS sheet title is shortened to fit Excel's
-31-character worksheet-title limit.
-Each sheet combines that hospital's Admission, Discharge, and Service rows;
-the `Report Type` column distinguishes them. Re-running a hospital for the
-same date replaces only that hospital's sheet. Set
-`SCRAPER_DAILY_ARCHIVE_DIR` to change the archive folder.
-
 ```text
 SITE_USERNAME=...
 SITE_PASSWORD=...

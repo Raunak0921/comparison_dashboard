@@ -19,7 +19,7 @@
     return node;
   }
 
-  const fullFormat = (kind) => (kind === "currency" ? rupeeMoney : number);
+   const fullFormat = (kind) => (kind === "currency" ? rupeeMoney : number);
   const shortFormat = (kind) => (kind === "currency" ? moneyAxis : number);
 
   function changeText(pct) {

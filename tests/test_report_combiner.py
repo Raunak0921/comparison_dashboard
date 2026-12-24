@@ -43,6 +43,13 @@ def admission_headers():
     ]
 
 
+def bill_headers():
+    return [
+        "UHID", "File Id", "Panel Name", "Cash Due", "Credit Due",
+        "Settlement Amount Received",
+    ]
+
+
 class TestReportCombiner(unittest.TestCase):
     def test_datetime_coercion_preserves_already_normalized_series(self):
         dates = pd.Series(
@@ -138,6 +145,69 @@ class TestReportCombiner(unittest.TestCase):
         self.assertEqual(opd_row["Service Date"], "2026-08-01")
         self.assertEqual(opd_row["Bed Days"], 0)
         self.assertEqual(opd_row["Cash Due"], 0)
+
+    def test_bill_report_matches_by_file_id_then_unique_uhid(self):
+        admission = csv_report(
+            admission_headers(),
+            [
+                ["F1", "U1", "Cash Patient", "Dr A", "Medicine", "Cash", "2026-08-01", "100", "90", "5", "10"],
+                ["F2", "U2", "TPA Patient", "Dr B", "Surgery", "TPA", "2026-08-02", "100", "90", "5", "10"],
+                ["F3", "U3", "Duplicate One", "Dr C", "Medicine", "TPA", "2026-08-03", "100", "90", "5", "10"],
+                ["F4", "U3", "Duplicate Two", "Dr D", "Medicine", "TPA", "2026-08-04", "100", "90", "5", "10"],
+            ],
+        )
+        bill = csv_report(
+            bill_headers(),
+            [
+                ["U1", "F1", "Cash", "25", "0", "75"],
+                ["U2", "", "TPA", "0", "150", "50"],
+                ["U3", "", "TPA", "0", "300", "100"],
+            ],
+        )
+
+        merged, report = combine_reports([
+            ("admissions.csv", admission),
+            ("Bill Report.csv", bill),
+        ])
+
+        bill_rows = merged.loc[merged["Type"] == "Bill"]
+        self.assertEqual(report[1]["detected_kind"], "Bill")
+        self.assertEqual(report[1]["rows_used"], 2)
+        self.assertEqual(len(bill_rows), 2)
+        self.assertEqual(
+            bill_rows.set_index("UHID")["Settlement Amount Received"].to_dict(),
+            {"U1": 75.0, "U2": 50.0},
+        )
+        self.assertEqual(
+            bill_rows.set_index("UHID")["Credit Due"].to_dict(),
+            {"U1": 0.0, "U2": 150.0},
+        )
+        self.assertEqual(
+            bill_rows.set_index("UHID")["File Id"].to_dict(),
+            {"U1": "F1", "U2": "F2"},
+        )
+
+    def test_bill_report_rejects_ambiguous_uhid_fallback(self):
+        admission = csv_report(
+            admission_headers(),
+            [
+                ["F1", "U1", "Patient One", "Dr A", "Medicine", "TPA", "2026-08-01", "100", "90", "5", "10"],
+                ["F2", "U1", "Patient Two", "Dr B", "Surgery", "TPA", "2026-08-02", "100", "90", "5", "10"],
+            ],
+        )
+        bill = csv_report(
+            bill_headers(),
+            [["U1", "", "TPA", "0", "300", "100"]],
+        )
+
+        merged, report = combine_reports([
+            ("admissions.csv", admission),
+            ("Bill Report.csv", bill),
+        ])
+
+        self.assertFalse(merged["Type"].eq("Bill").any())
+        self.assertEqual(report[1]["detected_kind"], "Bill")
+        self.assertEqual(report[1]["rows_used"], 0)
 
     def test_discharge_room_category_is_preserved_in_combined_rows(self):
         discharge = csv_report(

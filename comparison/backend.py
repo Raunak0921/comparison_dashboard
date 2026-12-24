@@ -1034,78 +1034,193 @@ def ipd_revenue_breakdown(df):
     }
 
 
-def panel_performance_outstanding(df):
+def panel_performance_outstanding(df, bill_rows=None):
     ipd = _ipd_flow_rows(df, "discharge", "DOD").copy()
     empty = pd.DataFrame(columns=[
         "Panel", "IPD Revenue", "Settlement Amount Received", "Cash Due",
         "Credit Due", "Collection", "Pending",
     ])
+    if bill_rows is None and "Type" in df:
+        report_types = df["Type"].fillna("").astype(str).str.strip().str.casefold()
+        bill_rows = df.loc[report_types.eq("bill")].copy()
+    elif bill_rows is None:
+        bill_rows = df.iloc[0:0].copy()
+
     required = {"Panel Name", "Service Final Amount"}
-    if ipd.empty or not required.issubset(ipd.columns):
-        return empty
-
-    ipd["Panel Name"] = ipd["Panel Name"].fillna("").astype(str).str.strip()
-    ipd["Panel Name"] = ipd["Panel Name"].replace("", "Unknown")
-    ipd["Service Final Amount"] = service_final_amounts(ipd)
-    has_received_column = "Settlement Amount Received" in ipd.columns
-    received_amounts = (
-        pd.to_numeric(ipd["Settlement Amount Received"], errors="coerce")
-        if has_received_column
-        else pd.Series(float("nan"), index=ipd.index, dtype="float64")
-    )
-    if "__settlement_amount_received_available" in ipd.columns:
-        received_available = ipd[
-            "__settlement_amount_received_available"
-        ].map(
-            lambda value: str(value).strip().casefold()
-            in {"true", "1", "yes", "y"}
+    if not ipd.empty and required.issubset(ipd.columns):
+        ipd["Panel Name"] = ipd["Panel Name"].fillna("").astype(str).str.strip()
+        ipd["Panel Name"] = ipd["Panel Name"].replace("", "Unknown")
+        ipd["Service Final Amount"] = service_final_amounts(ipd)
+        has_received_column = "Settlement Amount Received" in ipd.columns
+        received_amounts = (
+            pd.to_numeric(ipd["Settlement Amount Received"], errors="coerce")
+            if has_received_column
+            else pd.Series(float("nan"), index=ipd.index, dtype="float64")
         )
+        if "__settlement_amount_received_available" in ipd.columns:
+            received_available = ipd[
+                "__settlement_amount_received_available"
+            ].map(
+                lambda value: str(value).strip().casefold()
+                in {"true", "1", "yes", "y"}
+            )
+        else:
+            received_available = pd.Series(
+                has_received_column, index=ipd.index, dtype=bool
+            )
+        cash_due = pd.to_numeric(
+            ipd.get("Cash Due", pd.Series(0, index=ipd.index)),
+            errors="coerce",
+        ).fillna(0)
+        credit_due = pd.to_numeric(
+            ipd.get("Credit Due", pd.Series(0, index=ipd.index)),
+            errors="coerce",
+        ).fillna(0)
+        cash_panel = ipd["Panel Name"].str.casefold().eq("cash")
+        collection = received_amounts.where(
+            received_available & received_amounts.notna(), 0
+        )
+        collection.loc[cash_panel] = (
+            ipd.loc[cash_panel, "Service Final Amount"]
+            - cash_due.loc[cash_panel]
+        )
+        pending = credit_due.where(~cash_panel, cash_due)
+        ipd["Settlement Amount Received"] = received_amounts.fillna(0)
+        ipd["Cash Due"] = cash_due
+        ipd["Credit Due"] = credit_due
+        ipd["Collection"] = collection
+        ipd["Pending"] = pending
+
+        matched_bill = pd.Series(False, index=ipd.index, dtype=bool)
+        if not bill_rows.empty:
+            def identifiers(column, frame):
+                if column not in frame.columns:
+                    return pd.Series("", index=frame.index, dtype="object")
+                return (
+                    frame[column].fillna("").astype(str).str.strip()
+                    .str.replace(r"\.0$", "", regex=True)
+                )
+
+            bill_file_ids = identifiers("File Id", bill_rows)
+            discharge_file_ids = identifiers("File Id", ipd)
+            matched_bill = (
+                discharge_file_ids.ne("")
+                & discharge_file_ids.isin(set(bill_file_ids[bill_file_ids.ne("")]))
+            )
+            if "UHID" in bill_rows.columns and "UHID" in ipd.columns:
+                bill_uhids = identifiers("UHID", bill_rows)
+                discharge_uhids = identifiers("UHID", ipd)
+                unique_bill_uhids = bill_uhids[
+                    bill_uhids.ne("")
+                ].value_counts()
+                unique_discharge_uhids = discharge_uhids[
+                    discharge_uhids.ne("")
+                ].value_counts()
+                matched_bill |= (
+                    discharge_uhids.isin(
+                        unique_bill_uhids[unique_bill_uhids.eq(1)].index
+                    )
+                    & discharge_uhids.map(unique_discharge_uhids).eq(1)
+                )
+
+        revenue = (
+            ipd.groupby("Panel Name", as_index=False)
+            .agg(**{"IPD Revenue": ("Service Final Amount", "sum")})
+            .rename(columns={"Panel Name": "Panel"})
+        )
+        remaining = ipd.loc[~matched_bill]
+        outstanding = (
+            remaining.groupby("Panel Name", as_index=False)
+            .agg(
+                **{
+                    "Settlement Amount Received": (
+                        "Settlement Amount Received", "sum"
+                    ),
+                    "Collection": ("Collection", "sum"),
+                    "Cash Due": ("Cash Due", "sum"),
+                    "Credit Due": ("Credit Due", "sum"),
+                    "Pending": ("Pending", "sum"),
+                }
+            )
+            .rename(columns={"Panel Name": "Panel"})
+        )
+        result = revenue.merge(outstanding, on="Panel", how="left")
+        for column in empty.columns:
+            if column != "Panel":
+                result[column] = pd.to_numeric(
+                    result[column], errors="coerce"
+                ).fillna(0)
     else:
-        received_available = pd.Series(
-            has_received_column, index=ipd.index, dtype=bool
-        )
-    cash_due = pd.to_numeric(
-        ipd.get("Cash Due", pd.Series(0, index=ipd.index)),
-        errors="coerce",
-    ).fillna(0)
-    credit_due = pd.to_numeric(
-        ipd.get("Credit Due", pd.Series(0, index=ipd.index)),
-        errors="coerce",
-    ).fillna(0)
-    cash_panel = ipd["Panel Name"].str.casefold().eq("cash")
-    collection = received_amounts.where(
-        received_available & received_amounts.notna(), 0
-    )
-    collection.loc[cash_panel] = (
-        ipd.loc[cash_panel, "Service Final Amount"]
-        - cash_due.loc[cash_panel]
-    )
-    pending = credit_due.where(~cash_panel, cash_due)
-    ipd["Settlement Amount Received"] = received_amounts.fillna(0)
-    ipd["Cash Due"] = cash_due
-    ipd["Credit Due"] = credit_due
-    ipd["Collection"] = collection
-    ipd["Pending"] = pending
+        result = empty.copy()
 
-    return (
-        ipd.groupby("Panel Name", as_index=False)
-        .agg(
-            IPD_Revenue=("Service Final Amount", "sum"),
-            Settlement_Amount_Received=("Settlement Amount Received", "sum"),
-            Collection=("Collection", "sum"),
-            Cash_Due=("Cash Due", "sum"),
-            Credit_Due=("Credit Due", "sum"),
-            Pending=("Pending", "sum"),
+    bill_required = {"Panel Name", "Cash Due", "Credit Due"}
+    if not bill_rows.empty and bill_required.issubset(bill_rows.columns):
+        bill_rows = bill_rows.copy()
+        bill_rows["Panel Name"] = (
+            bill_rows["Panel Name"].fillna("").astype(str).str.strip()
+            .replace("", "Unknown")
         )
-        .rename(columns={
-            "Panel Name": "Panel",
-            "IPD_Revenue": "IPD Revenue",
-            "Settlement_Amount_Received": "Settlement Amount Received",
-            "Cash_Due": "Cash Due",
-            "Credit_Due": "Credit Due",
-        })
-        .sort_values("IPD Revenue", ascending=False)
-    )
+        bill_rows["Cash Due"] = pd.to_numeric(
+            bill_rows["Cash Due"], errors="coerce"
+        ).fillna(0)
+        bill_rows["Credit Due"] = pd.to_numeric(
+            bill_rows["Credit Due"], errors="coerce"
+        ).fillna(0)
+        bill_rows["Settlement Amount Received"] = pd.to_numeric(
+            bill_rows.get(
+                "Settlement Amount Received",
+                pd.Series(0, index=bill_rows.index),
+            ),
+            errors="coerce",
+        ).fillna(0)
+        cash_panel = bill_rows["Panel Name"].str.casefold().eq("cash")
+        bill_rows["Collection"] = bill_rows["Settlement Amount Received"]
+        bill_rows["Pending"] = bill_rows["Credit Due"].where(
+            ~cash_panel, bill_rows["Cash Due"]
+        )
+        bill_summary = (
+            bill_rows.groupby("Panel Name", as_index=False)
+            .agg(
+                Settlement_Amount_Received=("Settlement Amount Received", "sum"),
+                Collection=("Collection", "sum"),
+                Cash_Due=("Cash Due", "sum"),
+                Credit_Due=("Credit Due", "sum"),
+                Pending=("Pending", "sum"),
+            )
+            .rename(columns={
+                "Panel Name": "Panel",
+                "Settlement_Amount_Received": "Settlement Amount Received",
+                "Cash_Due": "Cash Due",
+                "Credit_Due": "Credit Due",
+            })
+        )
+        if result.empty:
+            result = bill_summary.assign(**{"IPD Revenue": 0.0})
+        else:
+            result = result.set_index("Panel")
+            for bill in bill_summary.to_dict(orient="records"):
+                panel = bill["Panel"]
+                if panel not in result.index:
+                    result.loc[panel] = {
+                        "IPD Revenue": 0.0,
+                        "Settlement Amount Received": 0.0,
+                        "Cash Due": 0.0,
+                        "Credit Due": 0.0,
+                        "Collection": 0.0,
+                        "Pending": 0.0,
+                    }
+                for column in (
+                    "Settlement Amount Received", "Cash Due", "Credit Due",
+                    "Collection", "Pending",
+                ):
+                    result.loc[panel, column] += bill[column]
+            result = result.reset_index()
+
+    if result.empty:
+        return empty
+    return result[empty.columns].sort_values(
+        "IPD Revenue", ascending=False, kind="stable"
+    ).reset_index(drop=True)
 
 
 def format_money_cr(value):

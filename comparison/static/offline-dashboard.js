@@ -20,7 +20,8 @@ const OFFLINE_FIELDS = {
   settlementReceived: 17,
   serviceDate: 18,
   settlementReceivedAvailable: 19,
-  patientKey: 20,
+  fileId: 20,
+  patientKey: 21,
 };
 const OFFLINE_PERIODS = ["1-10 Days", "11-20 Days", "21-31 Days"];
 const OFFLINE_MONTHS = [
@@ -608,7 +609,7 @@ function offlineServices(rows) {
 
 function offlineCharts(
   rows, kpis, months, monthlyTarget, selectedRange, periods,
-  yearlyTrends = false, selectedDays = null,
+  yearlyTrends = false, selectedDays = null, panelBillRows = [],
 ) {
   const discharge = (row) => offlineField(row, "type") === "Discharge";
   const admission = (row) => offlineField(row, "type") === "Admission";
@@ -680,6 +681,9 @@ function offlineCharts(
   const periodDischargeRows = [...periodDischarges.entries()].map(([label, value]) => ({ label, value }));
   const services = offlineServices(rows);
   const panelTotals = new Map();
+  const billFileIds = new Set(panelBillRows
+    .map((row) => String(offlineField(row, "fileId") || "").trim())
+    .filter(Boolean));
   rows.forEach((row) => {
     if (!discharge(row)) return;
     const Panel = String(offlineField(row, "panel") || "").trim() || "Unknown";
@@ -705,11 +709,43 @@ function offlineCharts(
       Pending: 0,
     };
     panel["IPD Revenue"] += revenue;
-    panel["Settlement Amount Received"] += Number(received) || 0;
-    panel["Cash Due"] += cashDue;
-    panel["Credit Due"] += creditDue;
-    panel.Collection += collection;
-    panel.Pending += isCash ? cashDue : creditDue;
+    const fileId = String(offlineField(row, "fileId") || "").trim();
+    if (!fileId || !billFileIds.has(fileId)) {
+      panel["Settlement Amount Received"] += Number(received) || 0;
+      panel["Cash Due"] += cashDue;
+      panel["Credit Due"] += creditDue;
+      panel.Collection += collection;
+      panel.Pending += isCash ? cashDue : creditDue;
+    }
+    panelTotals.set(Panel, panel);
+  });
+  const billTotals = new Map();
+  panelBillRows.forEach((row) => {
+    const Panel = String(offlineField(row, "panel") || "").trim() || "Unknown";
+    const bill = billTotals.get(Panel) || {
+      received: 0, cashDue: 0, creditDue: 0,
+    };
+    bill.received += Number(offlineField(row, "settlementReceived")) || 0;
+    bill.cashDue += Number(offlineField(row, "cash")) || 0;
+    bill.creditDue += Number(offlineField(row, "credit")) || 0;
+    billTotals.set(Panel, bill);
+  });
+  billTotals.forEach((bill, Panel) => {
+    const panel = panelTotals.get(Panel) || {
+      Panel,
+      "IPD Revenue": 0,
+      "Settlement Amount Received": 0,
+      "Cash Due": 0,
+      "Credit Due": 0,
+      Collection: 0,
+      Pending: 0,
+    };
+    panel["Settlement Amount Received"] += bill.received;
+    panel["Cash Due"] += bill.cashDue;
+    panel["Credit Due"] += bill.creditDue;
+    panel.Collection += bill.received;
+    panel.Pending += Panel.toLowerCase() === "cash"
+      ? bill.cashDue : bill.creditDue;
     panelTotals.set(Panel, panel);
   });
   const panels = [...panelTotals.values()]
@@ -786,9 +822,13 @@ function offlineDashboard(query) {
       (item) => item.hospital_name === hospital,
     )?.dataset_id,
   };
-  const allRows = hospital === "All Hospitals"
+  const sourceRows = hospital === "All Hospitals"
     ? window.__OFFLINE_DATA__.rows
     : offlineHospitalRows(hospital);
+  const panelBillRows = sourceRows.filter((row) =>
+    String(offlineField(row, "type") || "").trim().toLowerCase() === "bill");
+  const allRows = sourceRows.filter((row) =>
+    String(offlineField(row, "type") || "").trim().toLowerCase() !== "bill");
   const months = query.searchParams.getAll("month");
   const periods = query.searchParams.getAll("period");
   const dateOptions = offlineDatePickerOptions(allRows);
@@ -823,6 +863,7 @@ function offlineDashboard(query) {
       rows, kpis, months, monthlyTarget, selectedRange, periods,
       !hasSelectedRange && !months.length && !periods.length,
       selectedDays,
+      panelBillRows,
     ),
   };
 }

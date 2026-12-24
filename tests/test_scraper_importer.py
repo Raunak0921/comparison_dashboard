@@ -11,7 +11,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pandas as pd
-from openpyxl import load_workbook
 
 import backend
 import dashboard_service
@@ -87,83 +86,6 @@ class ScraperImporterTests(unittest.TestCase):
         for index, (kind, content) in enumerate(reports.items()):
             file_path = folder / f"{kind}_{run_date}_10-3{index}-00.xlsx"
             file_path.write_bytes(content)
-
-    def test_daily_archive_uses_requested_date_and_two_hospital_sheets(self):
-        archive_folder = Path(self.temp_dir.name) / "daily-archive"
-        reports = [
-            (
-                "Admission_2026-12-03_10-00-00.xlsx",
-                make_workbook(
-                    ["File Id", "UHID", "Doa", "Service Final Amt"],
-                    [
-                        ["A1", "U-A1", "2026-10-05", 100],
-                        ["A2", "U-A2", "2026-10-06", 200],
-                    ],
-                ),
-            ),
-            (
-                "Discharge_2026-12-03_10-01-00.xlsx",
-                make_workbook(
-                    ["File Id", "UHID", "Doa", "Dod", "Service Final Amt"],
-                    [["D1", "U-D1", "2026-10-01", "2026-10-05", 100]],
-                ),
-            ),
-            (
-                "Service_2026-12-03_10-02-00.xlsx",
-                make_workbook(
-                    [
-                        "File Id", "UHID", "DOA", "Service Date",
-                        "Service Name", "Service Type", "Service Final Amt",
-                    ],
-                    [
-                        ["S1", "U-S1", "2026-09-01", "2026-10-05 09:00:00",
-                         "Consultation", "Consultation", 50],
-                        ["S2", "U-S2", "2026-09-01", "2026-10-06 09:00:00",
-                         "Lab", "Laboratory", 75],
-                    ],
-                ),
-            ),
-        ]
-
-        nimms_result = scraper_importer.save_daily_scraper_archive(
-            "NIMMS Multi Super Speciality Hospital", "2026-10-05", reports, archive_folder
-        )
-        scraper_importer.save_daily_scraper_archive(
-            "NIMMS Multi Super Speciality Hospital", "2026-10-05", reports, archive_folder
-        )
-        surya_result = scraper_importer.save_daily_scraper_archive(
-            "Surya Hospital", "2026-10-05", reports, archive_folder
-        )
-
-        self.assertEqual(nimms_result["row_count"], 3)
-        self.assertEqual(nimms_result["row_counts"], {
-            "Admission": 1, "Discharge": 1, "Service": 1,
-        })
-        self.assertEqual(surya_result["row_count"], 3)
-        workbook = load_workbook(nimms_result["archive_path"], read_only=True)
-        try:
-            self.assertEqual(
-                workbook.sheetnames,
-                ["NIMMS Multi Super Speciality", "Surya Hospital"],
-            )
-            for hospital in workbook.sheetnames:
-                sheet = workbook[hospital]
-                rows = list(sheet.iter_rows(values_only=True))
-                headers = rows[0]
-                report_type_index = headers.index("Report Type")
-                service_type_index = headers.index("Service Type")
-                self.assertEqual(len(rows) - 1, 3)
-                self.assertCountEqual(
-                    [row[report_type_index] for row in rows[1:]],
-                    ["Admission", "Discharge", "Service"],
-                )
-                service_row = next(
-                    row for row in rows[1:]
-                    if row[report_type_index] == "Service"
-                )
-                self.assertEqual(service_row[service_type_index], "Consultation")
-        finally:
-            workbook.close()
 
     def test_import_replaces_old_scraper_data_with_latest_complete_batch(self):
         manual_report = make_workbook(

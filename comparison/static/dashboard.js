@@ -1951,6 +1951,70 @@ function renderPieFullViewDetails(
 
 }
 
+function renderTpaSourcePanelFooter(footer, selectedPanel) {
+  if (selectedPanel?.label?.trim().toLowerCase() !== "tpa") return false;
+
+  footer.classList.add("panel-source-details-footer");
+  footer.replaceChildren();
+  const table = document.createElement("table");
+  table.className = "panel-source-details-table";
+  const caption = document.createElement("caption");
+  caption.textContent = "Panels under TPA";
+  table.append(caption);
+
+  const headers = ["Panel", "Revenue", "Settled", "Pending"];
+  const head = document.createElement("thead");
+  const headerRow = document.createElement("tr");
+  headers.forEach((text) => {
+    const cell = document.createElement("th");
+    cell.scope = "col";
+    cell.textContent = text;
+    headerRow.append(cell);
+  });
+  head.append(headerRow);
+  table.append(head);
+
+  const body = document.createElement("tbody");
+  const sourcePanels = Array.isArray(selectedPanel.sourcePanels)
+    ? selectedPanel.sourcePanels
+    : [];
+  sourcePanels.forEach((panel) => {
+    const row = document.createElement("tr");
+    const values = [
+      panel.Panel || "Unknown / Not Assigned",
+      rupeeMoney(Number(panel["IPD Revenue"] || 0)),
+      rupeeMoney(Number(panel.Collection || 0)),
+      rupeeMoney(Number(panel.Pending || 0)),
+    ];
+    values.forEach((text, index) => {
+      const cell = document.createElement(index ? "td" : "th");
+      if (!index) cell.scope = "row";
+      cell.textContent = text;
+      row.append(cell);
+    });
+    body.append(row);
+  });
+  table.append(body);
+
+  const totals = new Map(
+    (selectedPanel.breakdown || []).map((item) => [item.label, item.value]),
+  );
+  const footerRow = document.createElement("tfoot");
+  const totalRow = document.createElement("tr");
+  ["TPA total", "Revenue", "Settled", "Pending"].forEach((label, index) => {
+    const cell = document.createElement(index ? "td" : "th");
+    if (!index) cell.scope = "row";
+    cell.textContent = index
+      ? rupeeMoney(Number(totals.get(label) || 0))
+      : label;
+    totalRow.append(cell);
+  });
+  footerRow.append(totalRow);
+  table.append(footerRow);
+  footer.append(table);
+  return true;
+}
+
 function pieFullViewRowColor(row, index, rows) {
   return chartCategoryColor(row.details?.length ? rows.length : index);
 }
@@ -2162,6 +2226,7 @@ function registerPieChartFullView(canvas, rows, options = {}) {
     actualFormatter,
     totalItems,
     description: options.description || "",
+    selectionFooter: options.selectionFooter,
     draw(target, fullRows, selectedRow, onSliceSelect) {
       drawPieChart(target, fullRows, {
         fullViewRows: fullRows,
@@ -2230,6 +2295,7 @@ function drawPanelPerformanceChart(panels) {
       revenue,
       collection: Number(panel.Collection || 0),
       pending: Number(panel.Pending || 0),
+      sourcePanels: Array.isArray(panel.sourcePanels) ? panel.sourcePanels : [],
     };
   });
   const totals = rows.reduce((result, row) => ({
@@ -2258,8 +2324,8 @@ function drawPanelPerformanceChart(panels) {
     totalLabel: "Total",
     pieValueKey: "revenue",
     piePercentageBasis: "of total revenue",
+    selectionFooter: renderTpaSourcePanelFooter,
     actualFormatter: actualRupeeMoney,
-    pieDescription: "Slice size is based on revenue. Cash settled is Service Final Amount minus Cash Due; other panels use Settlement Amount Received. Click a panel to see revenue, settled, and pending.",
   });
 }
 
@@ -2732,6 +2798,7 @@ function drawGroupedBars(canvas, rows, series, totals = {}, options = {}) {
         ? Number(row[options.pieValueKey] || 0)
         : breakdown.reduce((sum, item) => sum + item.value, 0),
       breakdown,
+      sourcePanels: Array.isArray(row.sourcePanels) ? row.sourcePanels : [],
     };
   });
   registerPieChartFullView(canvas, pieRows, {
@@ -2740,6 +2807,7 @@ function drawGroupedBars(canvas, rows, series, totals = {}, options = {}) {
     totalItems: groupedChartTotalItems(series, totals, rows || [], options),
     description: options.pieDescription || "",
     percentageBasis: options.piePercentageBasis || "of combined total",
+    selectionFooter: options.selectionFooter,
   });
   const { context: ctx, width, height } = setupCanvas(canvas);
   ctx.clearRect(0, 0, width, height);
@@ -3031,6 +3099,7 @@ function prepareChartFullView(title, description, returnFocus) {
     pieDetails.replaceChildren();
     total.replaceChildren();
     total.hidden = true;
+    total.classList.remove("panel-source-details-footer");
     hideComparisonTip();
     returnFocus?.focus();
   };
@@ -3096,8 +3165,12 @@ function openChartFullView(sourceCanvas, returnFocus, selectedPieSlice = null) {
       chartWrap.style.height = "min(42vh, 360px)";
       chartWrap.style.flex = "0 0 auto";
       total.hidden = false;
-      renderTotalItems(total, config.totalItems || []);
       let activeSlice = selectedPieSlice;
+      const renderSelectionFooter = (row) => {
+        if (config.selectionFooter?.(total, row)) return;
+        total.classList.remove("panel-source-details-footer");
+        renderTotalItems(total, config.totalItems || []);
+      };
       const selectSlice = (row) => {
         activeSlice = row;
         renderPieFullViewLegend(
@@ -3112,6 +3185,7 @@ function openChartFullView(sourceCanvas, returnFocus, selectedPieSlice = null) {
           pieDetails, rows, activeSlice, config.formatter, config.description,
           config.actualFormatter,
         );
+        renderSelectionFooter(activeSlice);
         config.draw(canvas, rows, activeSlice, selectSlice);
       };
       renderPieFullViewLegend(
@@ -3122,6 +3196,7 @@ function openChartFullView(sourceCanvas, returnFocus, selectedPieSlice = null) {
         pieDetails, rows, activeSlice, config.formatter, config.description,
         config.actualFormatter,
       );
+      renderSelectionFooter(activeSlice);
       config.draw(canvas, rows, activeSlice, selectSlice);
       requestAnimationFrame(() => {
         if (!dialog.open) return;

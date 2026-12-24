@@ -23,6 +23,7 @@ OUTPUT_COLUMNS = [
     "Week",
     "Period",
     "Type",
+    "File Id",
     "UHID",
     "Patient Name",
     "Doctor Name",
@@ -67,6 +68,7 @@ _REPORT_TYPE_SORT_ORDER = {
     "Discharge": 1,
     "Service": 2,
     "OPD": 3,
+    "Bill": 4,
 }
 
 _FILE_ID_HEADERS = ("fileid", "fileidentifier")
@@ -282,7 +284,9 @@ def combine_reports(
             )
             continue
 
-        if kind == "Service":
+        if kind == "Bill":
+            records, latest_date, reason = _bill_records(frame, file_index)
+        elif kind == "Service":
             records, latest_date, reason = _service_records(frame, file_index)
         else:
             records, latest_date, reason = _visit_records(frame, kind, file_index)
@@ -290,11 +294,11 @@ def combine_reports(
             "Admission": "doa",
             "Discharge": "dod",
             "Service": "service_date",
-        }[kind]
+        }.get(kind)
         report_dates = [
             pd.Timestamp(record[date_key]).normalize()
             for record in records
-            if record.get(date_key) is not None
+            if date_key and record.get(date_key) is not None
         ]
         report_start = min(report_dates) if report_dates else None
         report_end = max(report_dates) if report_dates else None
@@ -336,7 +340,24 @@ def combine_reports(
 
     admissions = _latest_visit_versions(admission_records)
     discharges = _latest_visit_versions(discharge_records)
+    _inherit_missing_admission_dates(
+        admissions, admission_records, discharges,
+    )
     services = _deduplicate_services(service_records, file_data)
+    bill_items = [
+        item for item in file_data if item["kind"] == "Bill" and item["records"]
+    ]
+    latest_bill_item = bill_items[-1] if bill_items else None
+    bill_superseded_indexes = {
+        item["file_index"] for item in bill_items
+        if item is not latest_bill_item
+    }
+    matched_bill_rows = {}
+    if latest_bill_item is not None:
+        matched_bill_rows = _match_bill_records(
+            latest_bill_item["records"],
+            [*admissions, *discharges],
+        )
 
     admissions_by_id = {_visit_key(record): record for record in admissions}
     discharges_by_id = {_visit_key(record): record for record in discharges}
@@ -372,8 +393,36 @@ def combine_reports(
         )
         for record in services
     )
+    output_rows.extend(
+        _bill_dashboard_row(record)
+        for record in matched_bill_rows.values()
+    )
 
     for file_index, item in enumerate(report):
+        if item["detected_kind"] == "Bill":
+            if file_index in bill_superseded_indexes:
+                item["message"] = (
+                    "Superseded by the latest Bill report; not used for panel totals."
+                )
+                continue
+            used_count = (
+                len(matched_bill_rows)
+                if latest_bill_item is not None
+                and latest_bill_item["file_index"] == file_index
+                else 0
+            )
+            item["rows_used"] = used_count
+            if used_count:
+                item["message"] = (
+                    f"Matched {used_count} Bill row(s) to visits and used them "
+                    "for panel settled and pending totals."
+                )
+            elif item["detected_kind"] is not None:
+                item["message"] = (
+                    "Recognized as Bill but contributed no rows: no Bill rows "
+                    "matched an Admission or Discharge visit."
+                )
+            continue
         used_count = sum(
             record["file_index"] == file_index for record in admissions
         )
@@ -532,8 +581,20 @@ def _find_column(columns, aliases: tuple[str, ...]) -> str | None:
 def _detect_report_kind(filename: str, frame: pd.DataFrame) -> str | None:
     columns = list(frame.columns)
     file_id = _find_column(columns, _FILE_ID_HEADERS)
+    uhid = _find_column(columns, _UHID_HEADERS)
     admission_date = _find_column(columns, _ADMISSION_DATE_HEADERS)
     discharge_date = _find_column(columns, _DISCHARGE_DATE_HEADERS)
+    filename_key = re.sub(
+        r"[^a-z]+", " ", Path(filename).stem.casefold()
+    )
+    if (
+        re.search(r"\bbill\b", filename_key)
+        and (file_id or uhid)
+        and _find_column(columns, _CASH_DUE_HEADERS)
+        and _find_column(columns, _CREDIT_DUE_HEADERS)
+        and _find_column(columns, _SETTLEMENT_AMOUNT_RECEIVED_HEADERS)
+    ):
+        return "Bill"
 
     service_date = _find_column(columns, _SERVICE_DATE_HEADERS)
     service_kind = (
@@ -550,11 +611,10 @@ def _detect_report_kind(filename: str, frame: pd.DataFrame) -> str | None:
     if discharge_date and not admission_date:
         return "Discharge"
     if not admission_date or not discharge_date:
+        if re.search(r"\badmission\b", filename_key):
+            return "Admission"
         return None
 
-    filename_key = re.sub(
-        r"[^a-z]+", " ", Path(filename).stem.casefold()
-    )
     if re.search(r"\bdischarge\b", filename_key):
         return "Discharge"
     if re.search(r"\badmission\b", filename_key):
@@ -688,6 +748,157 @@ def _visit_records(
     return records, latest_date, reason
 
 
+def _bill_records(
+    frame: pd.DataFrame, file_index: int
+) -> tuple[list[dict[str, object]], None, str]:
+    file_id_column = _find_column(frame.columns, _FILE_ID_HEADERS)
+    uhid_column = _find_column(frame.columns, _UHID_HEADERS)
+    patient_column = _find_column(frame.columns, _PATIENT_HEADERS)
+    doctor_column = _find_column(frame.columns, _DOCTOR_HEADERS)
+    department_column = _find_column(frame.columns, _DEPARTMENT_HEADERS)
+    panel_column = _find_column(frame.columns, _PANEL_HEADERS)
+    cash_column = _find_column(frame.columns, _CASH_DUE_HEADERS)
+    credit_column = _find_column(frame.columns, _CREDIT_DUE_HEADERS)
+    received_column = _find_column(
+        frame.columns, _SETTLEMENT_AMOUNT_RECEIVED_HEADERS
+    )
+    column_positions = {
+        column: index for index, column in enumerate(frame.columns)
+    }
+    cash_values = _amount_values(frame, cash_column)
+    credit_values = _amount_values(frame, credit_column)
+    received_values = _amount_values(frame, received_column)
+    records = []
+    for row_index, row in enumerate(frame.itertuples(index=False, name=None)):
+        file_id = _identifier_text(
+            _first_value(row, file_id_column, column_positions)
+        )
+        uhid = _identifier_text(
+            _first_value(row, uhid_column, column_positions)
+        )
+        if not file_id and not uhid:
+            continue
+        amount_columns = (cash_column, credit_column, received_column)
+        if not any(
+            column is not None
+            and not _is_empty(_first_value(row, column, column_positions))
+            for column in amount_columns
+        ):
+            continue
+        records.append({
+            "file_id": file_id,
+            "uhid": uhid,
+            "patient_name": _text_value(
+                _first_value(row, patient_column, column_positions)
+            ),
+            "doctor_name": _text_value(
+                _first_value(row, doctor_column, column_positions)
+            ),
+            "department_name": _text_value(
+                _first_value(row, department_column, column_positions)
+            ),
+            "panel_name": _text_value(
+                _first_value(row, panel_column, column_positions)
+            ),
+            "cash_due": cash_values[row_index],
+            "credit_due": credit_values[row_index],
+            "settlement_amount_received": received_values[row_index],
+            "settlement_amount_received_available": (
+                received_column is not None
+            ),
+            "file_index": file_index,
+        })
+    reason = (
+        "no rows with an identifier and billing amounts"
+        if not records else ""
+    )
+    return records, None, reason
+
+
+def _match_bill_records(bill_records, visit_records):
+    visits_by_key = {}
+    for visit in visit_records:
+        key = _visit_key(visit)
+        visits_by_key.setdefault(key, []).append(visit)
+
+    visits_by_file_id = {}
+    visits_by_uhid = {}
+    for key in visits_by_key:
+        file_id, uhid = key
+        if file_id:
+            visits_by_file_id.setdefault(file_id, set()).add(key)
+        if uhid:
+            visits_by_uhid.setdefault(uhid, set()).add(key)
+
+    matched = {}
+    for bill in bill_records:
+        file_id = _identifier_text(bill.get("file_id"))
+        uhid = _identifier_text(bill.get("uhid"))
+        match = None
+        if file_id and uhid and (file_id, uhid) in visits_by_key:
+            match = (file_id, uhid)
+        if match is None and file_id:
+            candidates = visits_by_file_id.get(file_id, set())
+            if len(candidates) == 1:
+                match = next(iter(candidates))
+        if match is None and uhid:
+            candidates = visits_by_uhid.get(uhid, set())
+            if len(candidates) == 1:
+                match = next(iter(candidates))
+        if match is None:
+            continue
+        matched[match] = {
+            **bill,
+            "file_id": match[0],
+            "uhid": match[1],
+            "patient_name": bill.get("patient_name")
+            or visits_by_key[match][0].get("patient_name", ""),
+            "doctor_name": bill.get("doctor_name")
+            or visits_by_key[match][0].get("doctor_name", ""),
+            "department_name": bill.get("department_name")
+            or visits_by_key[match][0].get("department_name", ""),
+            "panel_name": bill.get("panel_name")
+            or visits_by_key[match][0].get("panel_name", ""),
+        }
+    return matched
+
+
+def _bill_dashboard_row(record):
+    source_panel_name = record.get("panel_name") or ""
+    return {
+        "S No.": 0,
+        "DOA": "",
+        "DOD": "",
+        "Service Date": "",
+        "Month": "",
+        "Week": "",
+        "Period": "",
+        "Type": "Bill",
+        "File Id": record.get("file_id") or "",
+        "UHID": record.get("uhid") or "",
+        "Patient Name": record.get("patient_name") or "",
+        "Doctor Name": record.get("doctor_name") or "",
+        "Dept. Name": record.get("department_name") or "",
+        "Panel Name": _panel_category(source_panel_name),
+        "Source Panel Name": source_panel_name,
+        "Room Category": "",
+        "Settlement Amount Approved": 0,
+        "Settlement Amount Received": record["settlement_amount_received"],
+        "__settlement_amount_received_available": (
+            record["settlement_amount_received_available"]
+        ),
+        "Cash Due": record["cash_due"],
+        "Credit Due": record["credit_due"],
+        "Bed Days": 0,
+        "Service Name": "",
+        "Service Type": "",
+        "Service Amount": 0,
+        "Service Final Amount": 0,
+        "_sort_date": None,
+        "_sort_order": _REPORT_TYPE_SORT_ORDER["Bill"],
+    }
+
+
 def _service_records(
     frame: pd.DataFrame, file_index: int
 ) -> tuple[list[dict[str, object]], pd.Timestamp | None, str]:
@@ -816,6 +1027,50 @@ def _latest_visit_versions(records: list[dict[str, object]]):
             key=lambda item: item["file_index"],
         ))
     return winners
+
+
+def _inherit_missing_admission_dates(admissions, admission_records, discharges):
+    def dated_visit_maps(records):
+        by_key = {}
+        by_file_id = {}
+        for record in records:
+            if record.get("doa") is None:
+                continue
+            key = _visit_key(record)
+            current = by_key.get(key)
+            if current is None or record["file_index"] > current["file_index"]:
+                by_key[key] = record
+
+            file_id = _identifier_text(record.get("file_id"))
+            if file_id:
+                candidates = by_file_id.setdefault(file_id, {})
+                candidates[key] = record
+
+        unique_by_file_id = {
+            file_id: next(iter(candidates.values()))
+            for file_id, candidates in by_file_id.items()
+            if len(candidates) == 1
+        }
+        return by_key, unique_by_file_id
+
+    admission_dates = dated_visit_maps(admission_records)
+    discharge_dates = dated_visit_maps(discharges)
+    for record in admissions:
+        if record.get("doa") is not None:
+            continue
+        key = _visit_key(record)
+        file_id = _identifier_text(record.get("file_id"))
+        matched = (
+            admission_dates[0].get(key)
+            or admission_dates[1].get(file_id)
+            or discharge_dates[0].get(key)
+            or discharge_dates[1].get(file_id)
+        )
+        if matched is None:
+            continue
+        record["doa"] = matched["doa"]
+        if not _identifier_text(record.get("uhid")):
+            record["uhid"] = matched.get("uhid")
 
 
 def _visit_key(record: dict[str, object]) -> tuple[str, str]:
@@ -1038,6 +1293,7 @@ def _dashboard_row(
         ),
         "Period": _period_name(reference_date),
         "Type": report_type,
+        "File Id": record.get("file_id") or "",
         "UHID": record.get("uhid") or "",
         "Patient Name": record.get("patient_name") or "",
         "Doctor Name": record.get("doctor_name") or "",

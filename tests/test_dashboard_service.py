@@ -281,6 +281,41 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertEqual(insurance["Collection"], 600)
         self.assertEqual(insurance["Pending"], 300)
 
+    def test_bill_snapshot_overrides_cash_due_for_matched_visit_only(self):
+        discharges = backend.clean_data(pd.DataFrame([
+            {
+                "Type": "Discharge", "File Id": "F-CASH-BILL",
+                "DOD": "2025-05-04", "UHID": "CASH-BILL",
+                "Panel Name": "Cash", "Service Final Amount": 1000,
+                "Cash Due": 200, "Credit Due": 70,
+                "Settlement Amount Received": None,
+            },
+            {
+                "Type": "Discharge", "File Id": "F-CASH-OLD",
+                "DOD": "2025-05-05", "UHID": "CASH-OLD",
+                "Panel Name": "Cash", "Service Final Amount": 500,
+                "Cash Due": 100, "Credit Due": 20,
+                "Settlement Amount Received": None,
+            },
+        ]))
+        bills = backend.clean_data(pd.DataFrame([{
+            "Type": "Bill", "File Id": "F-CASH-BILL", "UHID": "CASH-BILL",
+            "Panel Name": "Cash", "Service Final Amount": 0,
+            "Settlement Amount Received": 150, "Cash Due": 50,
+            "Credit Due": 30,
+        }]))
+
+        panel = backend.panel_performance_outstanding(
+            discharges, bill_rows=bills,
+        ).iloc[0]
+
+        self.assertEqual(panel["IPD Revenue"], 1500)
+        self.assertEqual(panel["Settlement Amount Received"], 150)
+        self.assertEqual(panel["Collection"], 550)
+        self.assertEqual(panel["Cash Due"], 150)
+        self.assertEqual(panel["Credit Due"], 50)
+        self.assertEqual(panel["Pending"], 150)
+
     def test_cash_panel_collection_does_not_require_received_column(self):
         frame = pd.DataFrame([{
             "Type": "Discharge", "DOD": "2025-05-04", "UHID": "OLD-1",
@@ -331,6 +366,127 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertEqual(panels["Cash"]["Pending"], 200)
         self.assertEqual(panels["Vedansh TPA"]["Collection"], 600)
         self.assertEqual(panels["Vedansh TPA"]["Pending"], 400)
+
+    def test_dashboard_tpa_chart_includes_filtered_source_panel_totals(self):
+        rows = pd.DataFrame([
+            {
+                "DOA": "2025-05-01", "DOD": "2025-05-03",
+                "Type": "Discharge", "Panel Name": "TPA",
+                "Source Panel Name": "Alpha TPA", "Service Final Amount": 1000,
+                "Settlement Amount Received": 700, "Cash Due": 100,
+                "Credit Due": 200, "UHID": "TPA-ALPHA",
+            },
+            {
+                "DOA": "2025-05-02", "DOD": "2025-05-04",
+                "Type": "Discharge", "Panel Name": "TPA",
+                "Source Panel Name": "Beta TPA", "Service Final Amount": 500,
+                "Settlement Amount Received": 300, "Cash Due": 50,
+                "Credit Due": 150, "UHID": "TPA-BETA",
+            },
+            {
+                "DOA": "2025-06-01", "DOD": "2025-06-02",
+                "Type": "Discharge", "Panel Name": "TPA",
+                "Source Panel Name": "Outside selected range",
+                "Service Final Amount": 900, "Settlement Amount Received": 800,
+                "Cash Due": 50, "Credit Due": 100, "UHID": "TPA-OUTSIDE",
+            },
+        ])
+        database.save_hospital_data(
+            rows, "Surya Hospital", "tpa-dashboard-details.xlsx",
+            b"tpa-dashboard-details",
+        )
+
+        result = dashboard_service.get_dashboard({
+            "hospital": "Surya Hospital",
+            "startDate": "2025-05-01",
+            "endDate": "2025-05-31",
+        })
+
+        tpa = next(
+            row for row in result["charts"]["panels"] if row["Panel"] == "TPA"
+        )
+        self.assertEqual(tpa["IPD Revenue"], 1500)
+        self.assertEqual(
+            [
+                (
+                    row["Panel"], row["IPD Revenue"],
+                    row["Collection"], row["Pending"],
+                )
+                for row in tpa["sourcePanels"]
+            ],
+            [
+                ("Alpha TPA", 1000, 700, 200),
+                ("Beta TPA", 500, 300, 150),
+            ],
+        )
+
+    def test_bill_snapshot_overrides_panel_totals_outside_selected_date_range(self):
+        rows = pd.DataFrame([
+            {
+                "DOA": "2025-05-01", "DOD": "2025-05-03",
+                "Type": "Discharge", "File Id": "F-BILL-ALPHA",
+                "Panel Name": "TPA",
+                "Source Panel Name": "Alpha TPA", "Service Final Amount": 1000,
+                "Settlement Amount Received": 600, "Cash Due": 100,
+                "Credit Due": 200, "UHID": "BILL-ALPHA",
+            },
+            {
+                "DOA": "2025-06-01", "DOD": "2025-06-03",
+                "Type": "Discharge", "File Id": "F-BILL-BETA",
+                "Panel Name": "TPA",
+                "Source Panel Name": "Beta TPA", "Service Final Amount": 2000,
+                "Settlement Amount Received": 1000, "Cash Due": 50,
+                "Credit Due": 400, "UHID": "BILL-BETA",
+            },
+            {
+                "DOA": "2025-05-05", "DOD": "2025-05-06",
+                "Type": "Discharge", "File Id": "F-DISCHARGE-ONLY",
+                "Panel Name": "TPA", "Source Panel Name": "Gamma TPA",
+                "Service Final Amount": 700, "Settlement Amount Received": 50,
+                "Cash Due": 20, "Credit Due": 300, "UHID": "DISCHARGE-ONLY",
+            },
+            {
+                "Type": "Bill", "File Id": "F-BILL-ALPHA", "Panel Name": "TPA",
+                "Source Panel Name": "Alpha TPA", "UHID": "BILL-ALPHA",
+                "Settlement Amount Received": 0, "Cash Due": 11,
+                "Credit Due": 50,
+            },
+            {
+                "Type": "Bill", "File Id": "F-BILL-BETA", "Panel Name": "TPA",
+                "Source Panel Name": "Beta TPA", "UHID": "BILL-BETA",
+                "Settlement Amount Received": 100, "Cash Due": 22,
+                "Credit Due": 70,
+            },
+        ])
+        database.save_hospital_data(
+            rows, "Surya Hospital", "bill-snapshot-dashboard.xlsx",
+            b"bill-snapshot-dashboard",
+        )
+
+        result = dashboard_service.get_dashboard({
+            "hospital": "Surya Hospital",
+            "startDate": "2025-05-01",
+            "endDate": "2025-05-31",
+        })
+
+        tpa = next(
+            row for row in result["charts"]["panels"] if row["Panel"] == "TPA"
+        )
+        self.assertEqual(result["recordCount"], 2)
+        self.assertEqual(tpa["IPD Revenue"], 1700)
+        self.assertEqual(tpa["Collection"], 150)
+        self.assertEqual(tpa["Pending"], 420)
+        self.assertEqual(
+            [
+                (row["Panel"], row["IPD Revenue"], row["Collection"], row["Pending"])
+                for row in tpa["sourcePanels"]
+            ],
+            [
+                ("Alpha TPA", 1000, 0, 50),
+                ("Gamma TPA", 700, 50, 300),
+                ("Beta TPA", 0, 100, 70),
+            ],
+        )
 
     def test_room_category_dashboard_aggregates_discharge_kpis_and_charts(self):
         categorized_discharges = pd.DataFrame([
@@ -2074,11 +2230,12 @@ class WebDashboardServiceTests(unittest.TestCase):
         bundle = json.loads(zlib.decompress(base64.b64decode(match.group(1))))
         self.assertEqual(len(bundle["datasets"]), 2)
         self.assertEqual(len(bundle["rows"]), 4)
-        self.assertEqual(len(bundle["rows"][0]), 21)
+        self.assertEqual(len(bundle["rows"][0]), 22)
         self.assertIsNone(bundle["rows"][0][17])
         self.assertIsNone(bundle["rows"][0][18])
         self.assertEqual(bundle["rows"][0][19], "False")
-        self.assertRegex(bundle["rows"][0][20], r"^[0-9a-f]{32}$")
+        self.assertEqual(bundle["rows"][0][20], "")
+        self.assertRegex(bundle["rows"][0][21], r"^[0-9a-f]{32}$")
         self.assertNotIn("U1", json.dumps(bundle))
         self.assertEqual(len(bundle["predictions"]), 6)
         self.assertIn('["Surya Hospital","12"]', bundle["predictions"])

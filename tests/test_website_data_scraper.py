@@ -1,6 +1,6 @@
 import unittest
 from datetime import datetime
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from comparison import report_combiner
 import website_data_scraper
@@ -13,6 +13,40 @@ from website_data_scraper import (
 
 
 class WebsiteDataScraperTests(unittest.TestCase):
+    def test_run_report_verifies_checkbox_state_before_export(self):
+        driver = Mock()
+        wait = Mock()
+        with (
+            patch.object(website_data_scraper, "set_flatpickr_date"),
+            patch.object(website_data_scraper, "select_visit_type") as select_types,
+            patch.object(website_data_scraper, "click_search", return_value=True),
+            patch.object(website_data_scraper, "_verify_visit_type_checkboxes") as verify,
+            patch.object(
+                website_data_scraper, "export_with_retries",
+                return_value="download.xlsx",
+            ),
+            patch.object(
+                website_data_scraper, "rename_download",
+                return_value="Admission_2026-12-23.xlsx",
+            ),
+            patch.object(website_data_scraper.time, "sleep"),
+        ):
+            result = website_data_scraper.run_report(
+                driver,
+                wait,
+                website_data_scraper.ADMISSION_URL,
+                "Admission",
+                "2026-11-23 00:00",
+                "2026-12-23 23:59:59",
+                ("IPD",),
+            )
+
+        select_types.assert_called_once_with(
+            driver, ("IPD",), clear_select_all=False,
+        )
+        verify.assert_called_once_with(driver, ("IPD",))
+        self.assertEqual(result, "Admission_2026-12-23.xlsx")
+
     def test_scrape_date_range_includes_31_calendar_days(self):
         date_from, date_to = website_data_scraper._scrape_date_range(
             datetime(2026, 12, 7, 11, 0),
