@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import copy
 import hashlib
+import os
 from datetime import date
 from io import BytesIO
 from functools import lru_cache
@@ -24,7 +25,7 @@ _OFFLINE_ROW_COLUMNS = [
     "Service Name", "Service Final Amount",
     "Cash Due", "Credit Due", "Bed Days", "Service Amount",
     "Settlement Amount Received", "Service Date",
-    "__settlement_amount_received_available", "File Id",
+    "__settlement_amount_received_available", "File Id", "Source Panel Name",
 ]
 _COMPARISON_FRAME_COLUMNS = (
     "hospital_name", "Type", "DOA", "DOD", "Service Date", "Month",
@@ -40,6 +41,7 @@ _COMPARISON_FRAME_COLUMNS = (
 )
 _DASHBOARD_FRAME_COLUMNS = _COMPARISON_FRAME_COLUMNS
 _REPORT_UPLOAD_LOCK = threading.RLock()
+_FRAME_CACHE_DIR = Path(database.PROJECT_ROOT) / ".dashboard-cache"
 _KNOWN_HOSPITALS = (
     "NIMMS Multi Super Speciality Hospital",
     "NIMMS Dadri",
@@ -435,6 +437,94 @@ def _data_version(datasets):
     )
 
 
+def _frame_cache_path(cache_kind, version):
+    key = hashlib.sha256(repr(version).encode("utf-8")).hexdigest()
+    return _FRAME_CACHE_DIR / f"{cache_kind}-{key}.parquet"
+
+
+def _read_cached_frame(cache_kind, version):
+    path = _frame_cache_path(cache_kind, version)
+    try:
+        if path.is_file():
+            return pd.read_parquet(path)
+    except Exception:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+    return None
+
+
+def _write_cached_frame(cache_kind, version, frame):
+    path = _frame_cache_path(cache_kind, version)
+    try:
+        _FRAME_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(".tmp")
+        frame.to_parquet(temporary, index=False)
+        os.replace(temporary, path)
+    except Exception:
+        try:
+            if path.with_suffix(".tmp").exists():
+                path.with_suffix(".tmp").unlink()
+        except OSError:
+            pass
+
+
+def _dashboard_result_cache_path(hospital_name, months, periods, start_date,
+                                 end_date, dataset_id, version, picker_today):
+    payload = repr((
+        hospital_name,
+        tuple(months),
+        tuple(periods),
+        start_date,
+        end_date,
+        dataset_id,
+        version,
+        picker_today,
+    ))
+    key = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    return _FRAME_CACHE_DIR / f"dashboard-{key}.json"
+
+
+def _read_cached_dashboard_result(hospital_name, months, periods, start_date,
+                                  end_date, dataset_id, version, picker_today):
+    path = _dashboard_result_cache_path(
+        hospital_name, months, periods, start_date, end_date,
+        dataset_id, version, picker_today,
+    )
+    try:
+        if path.is_file():
+            with path.open("r", encoding="utf-8") as cache_file:
+                return json.load(cache_file)
+    except Exception:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+    return None
+
+
+def _write_cached_dashboard_result(hospital_name, months, periods, start_date,
+                                   end_date, dataset_id, version, picker_today,
+                                   result):
+    path = _dashboard_result_cache_path(
+        hospital_name, months, periods, start_date, end_date,
+        dataset_id, version, picker_today,
+    )
+    try:
+        _FRAME_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(".tmp")
+        with temporary.open("w", encoding="utf-8") as cache_file:
+            json.dump(result, cache_file, ensure_ascii=False)
+        os.replace(temporary, path)
+    except Exception:
+        try:
+            if path.with_suffix(".tmp").exists():
+                path.with_suffix(".tmp").unlink()
+        except OSError:
+            pass
+
+
 def _dataset_frame(dataset_id):
     version = _data_version(_dataset_metadata())
     return _cached_dataset_frame(dataset_id, version).copy()
@@ -447,6 +537,9 @@ def _master_frame():
 
 @lru_cache(maxsize=16)
 def _cached_dataset_frame(dataset_id, version):
+    cached = _read_cached_frame(f"dataset-{dataset_id}", version)
+    if cached is not None:
+        return cached
     hospital_name = next(
         (
             item["hospital_name"] for item in _dataset_metadata()
@@ -461,11 +554,15 @@ def _cached_dataset_frame(dataset_id, version):
         hospital_name,
     )
     frame["__comparison_event_date"] = backend.comparison_event_dates(frame)
+    _write_cached_frame(f"dataset-{dataset_id}", version, frame)
     return frame
 
 
 @lru_cache(maxsize=16)
 def _cached_hospital_frame(hospital_name, version):
+    cached = _read_cached_frame(f"hospital-{hospital_name}", version)
+    if cached is not None:
+        return cached
     frame = hospital_preferences.apply_hospital_preferences(
         backend.clean_data(
             database.load_hospital_data(
@@ -476,18 +573,35 @@ def _cached_hospital_frame(hospital_name, version):
         hospital_name,
     )
     frame["__comparison_event_date"] = backend.comparison_event_dates(frame)
+    _write_cached_frame(f"hospital-{hospital_name}", version, frame)
     return frame
 
 
 @lru_cache(maxsize=4)
 def _cached_master_frame(version):
+    cached = _read_cached_frame("master", version)
+    if cached is not None:
+        return cached
     frame = hospital_preferences.apply_hospital_preferences(
         backend.clean_data(database.load_all_hospital_data(
             columns=_DASHBOARD_FRAME_COLUMNS,
         ))
     )
     frame["__comparison_event_date"] = backend.comparison_event_dates(frame)
+    _write_cached_frame("master", version, frame)
     return frame
+
+
+@lru_cache(maxsize=24)
+def _cached_admission_event_frame(hospital_name, dataset_id, version):
+    frame = (
+        _cached_dataset_frame(dataset_id, version)
+        if dataset_id
+        else _cached_master_frame(version)
+        if hospital_name == "All Hospitals"
+        else _cached_hospital_frame(hospital_name, version)
+    )
+    return backend.admission_event_records(frame)
 
 
 @lru_cache(maxsize=4)
@@ -758,7 +872,7 @@ def _dashboard_selected_days(frame, months=(), periods=(), start=None, end=None)
 
 
 def _dashboard_hospital_kpis(
-    frame, months, periods, start_date, end_date, picker_today,
+    frame, months, periods, start_date, end_date, picker_today, version,
 ):
     if frame.empty or "hospital_name" not in frame:
         return []
@@ -769,10 +883,18 @@ def _dashboard_hospital_kpis(
         )
         if name and name != "Default Hospital"
     )
+    all_admissions = _cached_admission_event_frame(
+        "All Hospitals", "", version,
+    )
     summaries = []
     for hospital_name in hospital_names:
         hospital_frame = frame.loc[
             frame["hospital_name"].fillna("").astype(str).str.strip().eq(hospital_name)
+        ].copy()
+        hospital_admissions = all_admissions.loc[
+            all_admissions["hospital_name"].fillna("").astype(str).str.strip().eq(
+                hospital_name
+            )
         ].copy()
         picker_range = _date_picker_options(
             hospital_frame, today=picker_today,
@@ -793,6 +915,7 @@ def _dashboard_hospital_kpis(
                     hospital_name,
                     requested_start,
                     requested_end,
+                    admission_rows=hospital_admissions.iloc[0:0],
                 )
                 kpis = dict.fromkeys(zero_kpis, 0)
                 kpis.update(
@@ -819,7 +942,7 @@ def _dashboard_hospital_kpis(
         filtered = backend.apply_filters(
             ranged, month=list(months), period=list(periods),
         )
-        admission_rows = backend.admission_event_records(hospital_frame)
+        admission_rows = hospital_admissions
         if start_date and end_date:
             admission_rows = backend.filter_comparison_range(
                 admission_rows, selected_start, selected_end,
@@ -838,6 +961,7 @@ def _dashboard_hospital_kpis(
             hospital_name,
             selected_start,
             selected_end,
+            admission_rows=admission_rows,
         )
         kpis["admissions"] = len(admission_rows)
         selected_days = (
@@ -1370,16 +1494,47 @@ def get_dashboard(query):
             raise ValueError("The selected date range is invalid.")
         start_date = start_date.strftime("%Y-%m-%d")
         end_date = end_date.strftime("%Y-%m-%d")
-    return _get_dashboard_cached(
+    version = _data_version(datasets)
+    selected_months = tuple(months)
+    selected_periods = tuple(periods)
+    selected_start = start_date or ""
+    selected_end = end_date or ""
+    dataset_id = legacy_dataset_id or ""
+    picker_today = pd.Timestamp.today().strftime("%Y-%m-%d")
+    cached = _read_cached_dashboard_result(
         hospital_name,
-        tuple(months),
-        tuple(periods),
-        start_date or "",
-        end_date or "",
-        legacy_dataset_id or "",
-        _data_version(datasets),
-        pd.Timestamp.today().strftime("%Y-%m-%d"),
+        selected_months,
+        selected_periods,
+        selected_start,
+        selected_end,
+        dataset_id,
+        version,
+        picker_today,
     )
+    if cached is not None:
+        return copy.deepcopy(cached)
+    result = _get_dashboard_cached(
+        hospital_name,
+        selected_months,
+        selected_periods,
+        selected_start,
+        selected_end,
+        dataset_id,
+        version,
+        picker_today,
+    )
+    _write_cached_dashboard_result(
+        hospital_name,
+        selected_months,
+        selected_periods,
+        selected_start,
+        selected_end,
+        dataset_id,
+        version,
+        picker_today,
+        result,
+    )
+    return result
 
 
 def get_dashboard_hospital_kpis(query):
@@ -1406,7 +1561,7 @@ def _cached_dashboard_hospital_kpis(
     frame = _cached_master_frame(version)
     return _json_value({
         "hospitalKpis": _dashboard_hospital_kpis(
-            frame, months, periods, start_date, end_date, picker_today,
+            frame, months, periods, start_date, end_date, picker_today, version,
         ),
     })
 
@@ -1781,25 +1936,56 @@ def get_opd_services(query):
         )
 
     amounts = backend.service_final_amounts(filtered)
-    if "UHID" in filtered:
-        patient_ids = filtered["UHID"].fillna("").astype(str).str.strip()
-        patient_mask = patient_ids.ne("")
-        patient_rows = filtered.loc[patient_mask]
-        patient_ids = patient_ids.loc[patient_mask]
-        if "hospital_name" in patient_rows:
-            patient_ids = (
-                patient_rows["hospital_name"].fillna("").astype(str).str.strip()
-                + "\0" + patient_ids
-            )
-        unique_patients = int(patient_ids.nunique())
-    else:
-        unique_patients = 0
-    revenue = backend.precise_sum(amounts)
     period_days = (
         (period_end - period_start).days + 1
         if period_start is not None and period_end is not None
         else 0
     )
+
+    def calculate_kpis(rows, row_amounts):
+        if "UHID" in rows:
+            patient_ids = rows["UHID"].fillna("").astype(str).str.strip()
+            patient_mask = patient_ids.ne("")
+            patient_rows = rows.loc[patient_mask]
+            patient_ids = patient_ids.loc[patient_mask]
+            if "hospital_name" in patient_rows:
+                patient_ids = (
+                    patient_rows["hospital_name"].fillna("").astype(str).str.strip()
+                    + "\0" + patient_ids
+                )
+            unique_patients = int(patient_ids.nunique())
+        else:
+            unique_patients = 0
+        revenue = backend.precise_sum(row_amounts)
+        return {
+            "opdRevenue": revenue,
+            "revenuePerDay": revenue / period_days if period_days else 0,
+            "servicesPerDay": len(rows) / period_days if period_days else 0,
+            "uniquePatients": unique_patients,
+            "serviceCount": len(rows),
+            "averageRevenuePerPatient": (
+                revenue / unique_patients if unique_patients else 0
+            ),
+            "averageRevenuePerService": revenue / len(rows) if len(rows) else 0,
+        }
+
+    kpis = calculate_kpis(filtered, amounts)
+    hospital_kpis = []
+    if selected_hospital == "All Hospitals":
+        for hospital_name in hospitals:
+            hospital_rows = filtered.loc[
+                filtered["hospital_name"].fillna("").astype(str).str.strip().eq(
+                    hospital_name
+                )
+            ]
+            hospital_kpis.append({
+                "hasData": True,
+                "dataset": {"hospital_name": hospital_name},
+                "recordCount": len(hospital_rows),
+                "kpis": calculate_kpis(
+                    hospital_rows, amounts.loc[hospital_rows.index],
+                ),
+            })
 
     def grouped_revenue(column):
         if filtered.empty or column not in filtered:
@@ -1836,21 +2022,29 @@ def get_opd_services(query):
             grouped.sort_values("revenue", ascending=False, kind="stable")
         )
 
-    trend_rows = filtered.loc[
-        filtered["_opd_event_date"].notna(), ["_opd_event_date"]
-    ].copy()
-    if not trend_rows.empty:
-        trend_rows["label"] = trend_rows["_opd_event_date"].dt.to_period("M").astype(str)
-        trend_rows["value"] = amounts.loc[trend_rows.index]
-        trend = _records(
-            trend_rows.groupby("label", as_index=False, sort=True)["value"].sum()
-        )
-    else:
-        trend = []
+    charts = {}
+    if selected_hospital != "All Hospitals":
+        trend_rows = filtered.loc[
+            filtered["_opd_event_date"].notna(), ["_opd_event_date"]
+        ].copy()
+        if not trend_rows.empty:
+            trend_rows["label"] = trend_rows["_opd_event_date"].dt.to_period("M").astype(str)
+            trend_rows["value"] = amounts.loc[trend_rows.index]
+            trend = _records(
+                trend_rows.groupby("label", as_index=False, sort=True)["value"].sum()
+            )
+        else:
+            trend = []
 
-    service_types = grouped_revenue("Service Type")
-    services = grouped_revenue("Service Name")
-    report_types = grouped_revenue("Type")
+        charts = {
+            "monthlyRevenue": trend,
+            "reportTypes": grouped_revenue("Type"),
+            "serviceTypes": grouped_revenue("Service Type"),
+            "services": grouped_revenue("Service Name"),
+            "byDoctor": grouped_dimensions("Doctor Name"),
+            "byDepartment": grouped_dimensions("Dept. Name"),
+            "byPanel": grouped_dimensions("Panel Name"),
+        }
 
     result = {
         "hasData": not hospital_opd.empty,
@@ -1858,26 +2052,9 @@ def get_opd_services(query):
         "hospitals": hospitals,
         "dateRange": date_range,
         "recordCount": len(filtered),
-        "kpis": {
-            "opdRevenue": revenue,
-            "revenuePerDay": revenue / period_days if period_days else 0,
-            "servicesPerDay": len(filtered) / period_days if period_days else 0,
-            "uniquePatients": unique_patients,
-            "serviceCount": len(filtered),
-            "averageRevenuePerPatient": (
-                revenue / unique_patients if unique_patients else 0
-            ),
-            "averageRevenuePerService": revenue / len(filtered) if len(filtered) else 0,
-        },
-        "charts": {
-            "monthlyRevenue": trend,
-            "reportTypes": report_types,
-            "serviceTypes": service_types,
-            "services": services,
-            "byDoctor": grouped_dimensions("Doctor Name"),
-            "byDepartment": grouped_dimensions("Dept. Name"),
-            "byPanel": grouped_dimensions("Panel Name"),
-        },
+        "kpis": kpis,
+        "hospitalKpis": hospital_kpis,
+        "charts": charts,
     }
 
     if str(query.get("includeRecords") or "").casefold() in ("1", "true", "yes"):
@@ -2006,7 +2183,9 @@ def _get_dashboard_cached(
     filtered = backend.apply_filters(
         ranged, month=list(months), period=list(periods)
     )
-    admission_rows = backend.admission_event_records(frame)
+    admission_rows = _cached_admission_event_frame(
+        hospital_name, dataset_id, version,
+    )
     if start_date and end_date:
         admission_rows = backend.filter_comparison_range(
             admission_rows, selected_start, selected_end
@@ -2027,6 +2206,7 @@ def _get_dashboard_cached(
         hospital_name,
         selected_start,
         selected_end,
+        admission_rows=admission_rows,
     )
     kpis["admissions"] = len(admission_rows)
     selected_days = (
@@ -2167,11 +2347,19 @@ def _comparison_period_frame(frame, filters, side):
 
 
 def warm_up():
-    """Load and cache the data used by the first page view, off the request path."""
+    """Load and cache the data used by the first page views, off the request path."""
     try:
         dashboard_options(include_comparison=False)
         comparison_options()
-        _master_frame()
+        get_dashboard({"hospital": "All Hospitals"})
+        datasets = _dataset_metadata()
+        hospitals = sorted({
+            str(item.get("hospital_name") or "").strip()
+            for item in datasets
+            if str(item.get("hospital_name") or "").strip()
+        })
+        for hospital_name in hospitals:
+            get_dashboard({"hospital": hospital_name})
     except Exception:  # warming is only an optimisation
         pass
 
@@ -4827,6 +5015,7 @@ def _invalidate_data_caches():
         _cached_dataset_frame,
         _cached_hospital_frame,
         _cached_master_frame,
+        _cached_admission_event_frame,
         _cached_comparison_frame,
         _cached_source_panel_frame,
         _get_dashboard_cached,

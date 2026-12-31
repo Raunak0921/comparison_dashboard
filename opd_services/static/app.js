@@ -51,133 +51,6 @@
       });
   };
 
-  function parseCsv(text) {
-    const rows = [];
-    let row = [];
-    let field = "";
-    let quoted = false;
-    for (let index = 0; index < text.length; index += 1) {
-      const character = text[index];
-      if (quoted) {
-        if (character === '"' && text[index + 1] === '"') {
-          field += '"';
-          index += 1;
-        } else if (character === '"') {
-          quoted = false;
-        } else {
-          field += character;
-        }
-      } else if (character === '"' && field.length === 0) {
-        quoted = true;
-      } else if (character === ",") {
-        row.push(field);
-        field = "";
-      } else if (character === "\n" || character === "\r") {
-        row.push(field);
-        field = "";
-        if (row.some((cell) => cell !== "")) rows.push(row);
-        row = [];
-        if (character === "\r" && text[index + 1] === "\n") index += 1;
-      } else {
-        field += character;
-      }
-    }
-    row.push(field);
-    if (row.some((cell) => cell !== "")) rows.push(row);
-    if (!rows.length) return [];
-
-    const headers = rows[0].map((header) => header.replace(/^\uFEFF/, "").trim());
-    return rows.slice(1).map((cells) => Object.fromEntries(
-      headers.map((header, index) => [header, cells[index] || ""]),
-    ));
-  }
-
-  function csvDate(value) {
-    const text = String(value || "").trim();
-    const iso = text.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
-    if (iso) return validatedCsvDate(iso[1], iso[2], iso[3]);
-    const dayFirst = text.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
-    if (!dayFirst) return "";
-    return validatedCsvDate(dayFirst[3], dayFirst[2], dayFirst[1]);
-  }
-
-  function validatedCsvDate(yearText, monthText, dayText) {
-    const year = Number(yearText);
-    const month = Number(monthText);
-    const day = Number(dayText);
-    if (!year || month < 1 || month > 12 || day < 1 || day > 31) return "";
-    const parsed = new Date(0);
-    parsed.setUTCHours(0, 0, 0, 0);
-    parsed.setUTCFullYear(year, month - 1, day);
-    if (
-      parsed.getUTCFullYear() !== year
-      || parsed.getUTCMonth() !== month - 1
-      || parsed.getUTCDate() !== day
-    ) return "";
-    return [
-      String(year).padStart(4, "0"),
-      String(month).padStart(2, "0"),
-      String(day).padStart(2, "0"),
-    ].join("-");
-  }
-
-  function csvNumber(value) {
-    const number = Number(String(value || "").replace(/,/g, "").trim());
-    return Number.isFinite(number) ? number : 0;
-  }
-
-  async function fetchOfflineRecords(hospitals) {
-    const exports = await Promise.all(hospitals.map(async (hospital) => {
-      const query = new URLSearchParams({hospital});
-      const response = await fetch(`/api/export.csv?${query.toString()}`, {
-        cache: "no-store",
-      });
-      if (
-        !response.ok
-        || !(response.headers.get("content-type") || "").includes("text/csv")
-      ) {
-        throw new Error(
-          `Could not load OPD filter data for ${hospital}. Check your login and restart the dashboard app.`,
-        );
-      }
-      return [hospital, parseCsv(await response.text())];
-    }));
-
-    const patientTokens = new Map();
-    const records = [];
-    exports.forEach(([hospital, rows]) => {
-      rows.forEach((row) => {
-        const type = String(row.Type || "").trim().toLowerCase();
-        if (!["opd", "service", "emergency", "daycare"].includes(type)) return;
-        const date = csvDate(row["Service Date"]) || csvDate(row.DOA);
-        const typeLabel = type === "opd"
-          ? "OPD" : `${type[0].toUpperCase()}${type.slice(1)}`;
-        const uhid = String(row.UHID || "").trim();
-        const patientKey = `${hospital}\u0000${uhid}`;
-        if (uhid && !patientTokens.has(patientKey)) {
-          patientTokens.set(
-            patientKey,
-            globalThis.crypto?.randomUUID?.()
-              || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`,
-          );
-        }
-        records.push({
-          date,
-          hospital,
-          amount: csvNumber(row["Service Final Amount"]),
-          type: typeLabel,
-          serviceType: String(row["Service Type"] || "").trim(),
-          serviceName: String(row["Service Name"] || "").trim(),
-          doctor: String(row["Doctor Name"] || "").trim(),
-          department: String(row["Dept. Name"] || "").trim(),
-          panel: String(row["Panel Name"] || "").trim(),
-          patientId: uhid ? patientTokens.get(patientKey) : null,
-        });
-      });
-    });
-    return records;
-  }
-
   async function loadData() {
     const offlineSnapshot = window.__OPD_SERVICES_OFFLINE__;
     if (offlineSnapshot) {
@@ -382,13 +255,36 @@
     );
     const periodDays = inclusiveDays(startDate, endDate)
       || inclusiveDays(dateRange.start, dateRange.end);
-    const revenue = filtered.reduce(
-      (sum, record) => sum + (Number(record.amount) || 0),
-      0,
-    );
-    const patients = new Set(
-      filtered.map((record) => record.patientId).filter(Boolean),
-    );
+    function calculateKpis(rows) {
+      const revenue = rows.reduce(
+        (sum, record) => sum + (Number(record.amount) || 0),
+        0,
+      );
+      const patients = new Set(
+        rows.map((record) => record.patientId).filter(Boolean),
+      );
+      return {
+        opdRevenue: revenue,
+        revenuePerDay: periodDays ? revenue / periodDays : 0,
+        servicesPerDay: periodDays ? rows.length / periodDays : 0,
+        uniquePatients: patients.size,
+        serviceCount: rows.length,
+        averageRevenuePerPatient: patients.size ? revenue / patients.size : 0,
+        averageRevenuePerService: rows.length ? revenue / rows.length : 0,
+      };
+    }
+
+    const hospitalKpis = hospital === "All Hospitals"
+      ? hospitals.map((hospitalName) => {
+        const rows = filtered.filter((record) => record.hospital === hospitalName);
+        return {
+          hospital_name: hospitalName,
+          kpis: calculateKpis(rows),
+          recordCount: rows.length,
+          hasData: true,
+        };
+      })
+      : [];
 
     function grouped(field, withServiceCount = false) {
       const groups = new Map();
@@ -419,15 +315,8 @@
       hospitals,
       dateRange,
       recordCount: filtered.length,
-      kpis: {
-        opdRevenue: revenue,
-        revenuePerDay: periodDays ? revenue / periodDays : 0,
-        servicesPerDay: periodDays ? filtered.length / periodDays : 0,
-        uniquePatients: patients.size,
-        serviceCount: filtered.length,
-        averageRevenuePerPatient: patients.size ? revenue / patients.size : 0,
-        averageRevenuePerService: filtered.length ? revenue / filtered.length : 0,
-      },
+      kpis: calculateKpis(filtered),
+      hospitalKpis,
       charts: {
         monthlyRevenue: [...monthly.entries()]
           .sort(([left], [right]) => left.localeCompare(right))
@@ -442,10 +331,75 @@
     };
   }
 
+  function renderKpiSection(title, kpis, periodDays) {
+    const section = document.createElement("section");
+    section.className = "opd-kpi-section";
+    if (title) {
+      const heading = document.createElement("h2");
+      heading.textContent = title;
+      section.append(heading);
+    }
+
+    const revenue = Number(kpis.opdRevenue) || 0;
+    const revenuePerDay = periodDays ? revenue / periodDays : 0;
+    const services = Number(kpis.serviceCount) || 0;
+    const metrics = [
+      {
+        label: "OPD revenue",
+        value: formatMoney(revenue),
+        actualValue: formatActualMoney(revenue),
+        className: "kpi-revenue",
+      },
+      {
+        label: "Revenue per day",
+        value: formatMoney(revenuePerDay),
+        actualValue: formatActualMoney(revenuePerDay),
+        className: "kpi-patients",
+      },
+      {
+        label: "Services per day",
+        value: averageNumberFormat.format(periodDays ? services / periodDays : 0),
+        className: "kpi-lines",
+      },
+      {
+        label: "Average revenue / patient",
+        value: formatMoney(kpis.averageRevenuePerPatient),
+        actualValue: formatActualMoney(kpis.averageRevenuePerPatient),
+        className: "kpi-average",
+      },
+      {
+        label: "Average revenue / service",
+        value: formatMoney(kpis.averageRevenuePerService),
+        actualValue: formatActualMoney(kpis.averageRevenuePerService),
+        className: "kpi-average-service",
+      },
+    ];
+    const grid = document.createElement("div");
+    grid.className = "kpi-grid";
+    metrics.forEach((metric) => {
+      const card = document.createElement("article");
+      card.className = `kpi-card ${metric.className}`;
+      const label = document.createElement("span");
+      label.textContent = metric.label;
+      const value = document.createElement("strong");
+      value.textContent = metric.value;
+      if (metric.actualValue) value.title = `Actual value: ${metric.actualValue}`;
+      card.append(label, value);
+      grid.append(card);
+    });
+    section.append(grid);
+    return section;
+  }
+
   function renderDashboard(data) {
     $("#emptyState").hidden = data.hasData;
-    document.querySelectorAll(".kpi-grid, .chart-grid")
-      .forEach((section) => { section.hidden = !data.hasData; });
+    const kpiSections = $("#kpiSections");
+    kpiSections.replaceChildren();
+    kpiSections.hidden = !data.hasData;
+    const allHospitals = data.hospital === "All Hospitals";
+    document.querySelectorAll(".chart-grid").forEach((section) => {
+      section.hidden = !data.hasData || allHospitals;
+    });
     if (!data.hasData) {
       setStatus("No OPD service records were found for this hospital.");
       $("#dataRange").textContent = "No OPD date range available";
@@ -456,33 +410,25 @@
     const selectedStart = $("#startDate").value || range.start;
     const selectedEnd = $("#endDate").value || range.end;
     const periodDays = inclusiveDays(selectedStart, selectedEnd);
-    const kpis = data.kpis || {};
-    const revenue = Number(kpis.opdRevenue) || 0;
-    const services = Number(kpis.serviceCount) || Number(data.recordCount) || 0;
-    $("#kpiRevenue").textContent = formatMoney(revenue);
-    $("#kpiRevenue").title = `Actual value: ${formatActualMoney(revenue)}`;
-    $("#kpiRevenuePerDay").textContent = formatMoney(
-      periodDays ? revenue / periodDays : 0,
-    );
-    $("#kpiRevenuePerDay").title = `Actual value: ${
-      formatActualMoney(periodDays ? revenue / periodDays : 0)
-    }`;
-    $("#kpiServicesPerDay").textContent = averageNumberFormat.format(
-      periodDays ? services / periodDays : 0,
-    );
-    $("#kpiAverage").textContent = formatMoney(kpis.averageRevenuePerPatient);
-    $("#kpiAverage").title = `Actual value: ${
-      formatActualMoney(kpis.averageRevenuePerPatient)
-    }`;
-    $("#kpiAverageService").textContent = formatMoney(kpis.averageRevenuePerService);
-    $("#kpiAverageService").title = `Actual value: ${
-      formatActualMoney(kpis.averageRevenuePerService)
-    }`;
+    kpiSections.append(renderKpiSection(
+      allHospitals ? "All Hospitals Combined" : null,
+      data.kpis || {},
+      periodDays,
+    ));
+    if (allHospitals) {
+      (data.hospitalKpis || []).forEach((hospital) => {
+        kpiSections.append(renderKpiSection(
+          hospital.hospital_name || hospital.dataset?.hospital_name || "Hospital",
+          hospital.kpis || {},
+          periodDays,
+        ));
+      });
+    }
 
     $("#dataRange").textContent = selectedStart && selectedEnd
       ? `${formatDate(selectedStart)} – ${formatDate(selectedEnd)}`
       : "No OPD date range available";
-    renderVisibleCharts();
+    if (!allHospitals) renderVisibleCharts();
     setStatus(`${formatNumber(data.recordCount)} OPD, emergency and daycare services in the selected range.`);
   }
 
@@ -686,6 +632,7 @@
       }
       const query = new URLSearchParams({
         hospital: "All Hospitals",
+        includeRecords: "true",
       });
 
       const [dataResponse, pageResponse, styleResponse, appResponse, logoResponse] =
@@ -718,13 +665,13 @@
           appResponse.text(),
           logoResponse.blob(),
         ]);
-      if (data.hasData) {
-        data.offlineRecords = await fetchOfflineRecords(data.hospitals || []);
-        if (!data.offlineRecords.length) {
-          throw new Error(
-            "No OPD rows were available to build offline hospital and date filters.",
-          );
-        }
+      if (
+        data.hasData
+        && (!Array.isArray(data.offlineRecords) || !data.offlineRecords.length)
+      ) {
+        throw new Error(
+          "No OPD rows were available to build offline hospital and date filters.",
+        );
       }
       if (
         !pageTemplate.includes('href="/opd-services/styles.css"')

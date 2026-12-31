@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#102f49">
   <title>OPD Services - Vedansh Group of Hospitals</title>
   <link rel="stylesheet" href="/opd-services/styles.css">
-  <script src="/opd-services/app.js?v=service-date-6" defer></script>
+  <script src="/opd-services/app.js?v=all-hospital-kpis-1" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -52,23 +52,7 @@
 
     <p class="status-message" id="statusMessage" role="status" aria-live="polite">Loading OPD data…</p>
 
-    <section class="kpi-grid" aria-label="OPD key performance indicators">
-      <article class="kpi-card kpi-revenue">
-        <span>OPD revenue</span><strong id="kpiRevenue">—</strong>
-      </article>
-      <article class="kpi-card kpi-patients">
-        <span>Revenue per day</span><strong id="kpiRevenuePerDay">—</strong>
-      </article>
-      <article class="kpi-card kpi-lines">
-        <span>Services per day</span><strong id="kpiServicesPerDay">—</strong>
-      </article>
-      <article class="kpi-card kpi-average">
-        <span>Average revenue / patient</span><strong id="kpiAverage">—</strong>
-      </article>
-      <article class="kpi-card kpi-average-service">
-        <span>Average revenue / service</span><strong id="kpiAverageService">—</strong>
-      </article>
-    </section>
+    <section class="opd-kpi-sections" id="kpiSections" aria-label="OPD key performance indicators"></section>
 
     <section class="chart-grid" aria-label="OPD charts">
       <article class="panel chart-card chart-card-revenue-breakdown">

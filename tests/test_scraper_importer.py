@@ -244,6 +244,78 @@ class ScraperImporterTests(unittest.TestCase):
             set(remaining_files),
         )
 
+    def test_complete_batch_includes_bill_report_for_panel_totals(self):
+        self._write_batch("2026-10-24")
+        bill_path = scraper_importer.SCRAPER_FOLDER / (
+            "Bill_2026-10-24_10-34-00.xlsx"
+        )
+        bill_path.write_bytes(make_workbook(
+            ["UHID", "File Id", "Panel Name", "Cash Due", "Credit Due",
+             "Settlement Amount Received"],
+            [["U-NEW", "NEW-1", "TPA", 0, 125, 75]],
+        ))
+
+        batch = scraper_importer._latest_complete_batch(
+            scraper_importer._report_files(scraper_importer.SCRAPER_FOLDER)
+        )
+
+        self.assertEqual(
+            {item["kind"] for item in batch},
+            {"Admission", "Discharge", "Service", "Bill"},
+        )
+
+    def test_dadri_requires_and_imports_all_four_reports(self):
+        dadri_folder = Path(self.temp_dir.name) / "dadri-inbox"
+        self._write_batch("2026-10-24", folder=dadri_folder)
+
+        self.assertEqual(
+            scraper_importer._latest_complete_batch(
+                scraper_importer._report_files(dadri_folder),
+                "NIMMS Dadri",
+            ),
+            [],
+        )
+        (dadri_folder / "Bill_2026-10-24_10-34-00.xlsx").write_bytes(
+            make_workbook(
+                ["UHID", "File Id", "Panel Name", "Cash Due", "Credit Due",
+                 "Settlement Amount Received"],
+                [["U-NEW", "NEW-1", "TPA", 0, 125, 75]],
+            )
+        )
+
+        imported = scraper_importer.import_scraper_folder(
+            dadri_folder,
+            hospital_name="NIMMS Dadri",
+        )
+        combined = database.load_hospital_data(
+            hospital_name="NIMMS Dadri",
+            source_file="Combined raw reports",
+        )
+        self.assertEqual(imported["sourceFilesProcessed"], 4)
+        self.assertTrue(combined["Type"].eq("Bill").any())
+
+    def test_vedansh_imports_three_reports_and_ignores_bill(self):
+        vedansh_folder = Path(self.temp_dir.name) / "vedansh-inbox"
+        self._write_batch("2026-10-24", folder=vedansh_folder)
+        (vedansh_folder / "Bill_2026-10-24_10-34-00.xlsx").write_bytes(
+            make_workbook(
+                ["UHID", "File Id", "Panel Name", "Cash Due", "Credit Due",
+                 "Settlement Amount Received"],
+                [["U-NEW", "NEW-1", "TPA", 0, 125, 75]],
+            )
+        )
+
+        imported = scraper_importer.import_scraper_folder(
+            vedansh_folder,
+            hospital_name="Vedansh Hospital",
+        )
+        combined = database.load_hospital_data(
+            hospital_name="Vedansh Hospital",
+            source_file="Combined raw reports",
+        )
+        self.assertEqual(imported["sourceFilesProcessed"], 3)
+        self.assertFalse(combined["Type"].eq("Bill").any())
+
     def test_import_keeps_newer_incomplete_scrape_files_for_retry(self):
         self._write_batch("2026-10-24")
         admission_path = next(scraper_importer.SCRAPER_FOLDER.glob("Admission_*.xlsx"))

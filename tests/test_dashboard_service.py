@@ -248,9 +248,9 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertEqual(panel["Credit Due"], 250)
         self.assertEqual(panel["Settlement Amount Received"], 1125.5)
         self.assertEqual(panel["Collection"], 1125.5)
-        self.assertEqual(panel["Pending"], 250)
+        self.assertEqual(panel["Pending"], 0)
 
-    def test_cash_panel_collection_uses_service_amount_less_cash_due(self):
+    def test_cash_panel_collection_uses_settlement_amount_received(self):
         frame = pd.DataFrame([
             {
                 "Type": "Discharge", "DOD": "2025-05-04",
@@ -276,10 +276,30 @@ class WebDashboardServiceTests(unittest.TestCase):
         cash = panels.loc[panels["Panel"] == "Cash"].iloc[0]
         insurance = panels.loc[panels["Panel"] == "Insurance"].iloc[0]
 
-        self.assertEqual(cash["Collection"], 1200)
-        self.assertEqual(cash["Pending"], 300)
+        self.assertEqual(cash["Collection"], 250)
+        self.assertEqual(cash["Pending"], 200)
         self.assertEqual(insurance["Collection"], 600)
-        self.assertEqual(insurance["Pending"], 300)
+        self.assertEqual(insurance["Pending"], 0)
+
+    def test_panel_pending_is_remaining_due_and_never_negative(self):
+        frame = pd.DataFrame([
+            {
+                "Type": "Discharge", "DOD": "2025-05-04", "UHID": "ECHS-1",
+                "Panel Name": "ECHS", "Cash Due": 0, "Credit Due": 100,
+                "Settlement Amount Received": 40,
+            },
+            {
+                "Type": "Discharge", "DOD": "2025-05-04", "UHID": "CGHS-1",
+                "Panel Name": "CGHS", "Cash Due": 0, "Credit Due": -100,
+                "Settlement Amount Received": 40,
+            },
+        ])
+
+        panels = backend.panel_performance_outstanding(backend.clean_data(frame))
+        pending = panels.set_index("Panel")["Pending"]
+
+        self.assertEqual(pending["ECHS"], 60)
+        self.assertEqual(pending["CGHS"], 60)
 
     def test_bill_snapshot_overrides_cash_due_for_matched_visit_only(self):
         discharges = backend.clean_data(pd.DataFrame([
@@ -311,10 +331,10 @@ class WebDashboardServiceTests(unittest.TestCase):
 
         self.assertEqual(panel["IPD Revenue"], 1500)
         self.assertEqual(panel["Settlement Amount Received"], 150)
-        self.assertEqual(panel["Collection"], 550)
+        self.assertEqual(panel["Collection"], 150)
         self.assertEqual(panel["Cash Due"], 150)
         self.assertEqual(panel["Credit Due"], 50)
-        self.assertEqual(panel["Pending"], 150)
+        self.assertEqual(panel["Pending"], 100)
 
     def test_cash_panel_collection_does_not_require_received_column(self):
         frame = pd.DataFrame([{
@@ -331,10 +351,10 @@ class WebDashboardServiceTests(unittest.TestCase):
             backend.clean_data(database.load_hospital_data(dataset_id=dataset_id))
         ).iloc[0]
 
-        self.assertEqual(panel["Collection"], 800)
+        self.assertEqual(panel["Collection"], 0)
         self.assertEqual(panel["Pending"], 200)
 
-    def test_vedansh_panel_chart_uses_cash_formula_and_received_for_other_panels(self):
+    def test_vedansh_panel_chart_uses_received_amount_for_cash_and_other_panels(self):
         rows = pd.DataFrame([
             {
                 "DOA": "2025-05-01", "DOD": "2025-05-04",
@@ -362,10 +382,10 @@ class WebDashboardServiceTests(unittest.TestCase):
         panels = {
             row["Panel"]: row for row in result["charts"]["panels"]
         }
-        self.assertEqual(panels["Cash"]["Collection"], 800)
+        self.assertEqual(panels["Cash"]["Collection"], 0)
         self.assertEqual(panels["Cash"]["Pending"], 200)
         self.assertEqual(panels["Vedansh TPA"]["Collection"], 600)
-        self.assertEqual(panels["Vedansh TPA"]["Pending"], 400)
+        self.assertEqual(panels["Vedansh TPA"]["Pending"], 0)
 
     def test_dashboard_tpa_chart_includes_filtered_source_panel_totals(self):
         rows = pd.DataFrame([
@@ -415,8 +435,8 @@ class WebDashboardServiceTests(unittest.TestCase):
                 for row in tpa["sourcePanels"]
             ],
             [
-                ("Alpha TPA", 1000, 700, 200),
-                ("Beta TPA", 500, 300, 150),
+                ("Alpha TPA", 1000, 700, 0),
+                ("Beta TPA", 500, 300, 0),
             ],
         )
 
@@ -475,7 +495,7 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertEqual(result["recordCount"], 2)
         self.assertEqual(tpa["IPD Revenue"], 1700)
         self.assertEqual(tpa["Collection"], 150)
-        self.assertEqual(tpa["Pending"], 420)
+        self.assertEqual(tpa["Pending"], 300)
         self.assertEqual(
             [
                 (row["Panel"], row["IPD Revenue"], row["Collection"], row["Pending"])
@@ -483,8 +503,8 @@ class WebDashboardServiceTests(unittest.TestCase):
             ],
             [
                 ("Alpha TPA", 1000, 0, 50),
-                ("Gamma TPA", 700, 50, 300),
-                ("Beta TPA", 0, 100, 70),
+                ("Gamma TPA", 700, 50, 250),
+                ("Beta TPA", 0, 100, 0),
             ],
         )
 
@@ -1829,20 +1849,28 @@ class WebDashboardServiceTests(unittest.TestCase):
         })
         self.assertNotIn("records", result)
         self.assertNotIn("offlineRecords", result)
-        self.assertEqual(result["charts"]["monthlyRevenue"], [
-            {"label": "2025-01", "value": 650.0},
-        ])
-        self.assertEqual(result["charts"]["services"][0], {
-            "label": "Consultation", "value": 550.0,
+        self.assertEqual(result["charts"], {})
+        self.assertEqual(
+            {
+                row["dataset"]["hospital_name"]: row["kpis"]["opdRevenue"]
+                for row in result["hospitalKpis"]
+            },
+            {
+                "NIMMS Multi Super Speciality Hospital": 400,
+                "Surya Hospital": 250,
+            },
+        )
+        self.assertEqual(
+            sum(row["kpis"]["opdRevenue"] for row in result["hospitalKpis"]),
+            result["kpis"]["opdRevenue"],
+        )
+        surya = dashboard_service.get_opd_services({
+            "hospital": "Surya Hospital",
+            "startDate": "2025-01-09",
+            "endDate": "2025-01-10",
         })
-        for key in ("byDoctor", "byDepartment", "byPanel"):
-            with self.subTest(dimension=key):
-                self.assertEqual(
-                    sum(row["revenue"] for row in result["charts"][key]), 650
-                )
-                self.assertEqual(
-                    sum(row["services"] for row in result["charts"][key]), 3
-                )
+        self.assertTrue(surya["charts"]["monthlyRevenue"])
+        self.assertEqual(surya["hospitalKpis"], [])
 
         offline = dashboard_service.get_opd_services({
             "hospital": "All Hospitals",
@@ -2197,8 +2225,15 @@ class WebDashboardServiceTests(unittest.TestCase):
         self.assertIn("Self-contained interactive report", text)
         self.assertIn("function offlineComparison", text)
         self.assertIn("function offlineComparisonCountTrend", text)
+        self.assertIn("function offlineAdmissionEvents(rows)", text)
+        self.assertIn("offlineFilteredAdmissionEvents(", text)
+        self.assertIn("const firstAdmissions = offlineAdmissionEvents(first)", text)
+        self.assertIn("const secondAdmissions = offlineAdmissionEvents(second)", text)
         self.assertIn("function offlineRoomCategoryDashboard", text)
+        self.assertIn("function offlineDashboardHospitalKpis(query)", text)
         self.assertIn('pathname === "/api/room-category-dashboard"', text)
+        self.assertIn('pathname === "/api/dashboard/hospital-kpis"', text)
+        self.assertIn("window.__OFFLINE_REPORT__ === true", text)
         self.assertIn('"Last Months": "Total revenue trend by month"', text)
         self.assertIn('pathname === "/api/prediction"', text)
         self.assertIn("function loadPrediction()", text)
@@ -2230,12 +2265,13 @@ class WebDashboardServiceTests(unittest.TestCase):
         bundle = json.loads(zlib.decompress(base64.b64decode(match.group(1))))
         self.assertEqual(len(bundle["datasets"]), 2)
         self.assertEqual(len(bundle["rows"]), 4)
-        self.assertEqual(len(bundle["rows"][0]), 22)
+        self.assertEqual(len(bundle["rows"][0]), 23)
         self.assertIsNone(bundle["rows"][0][17])
         self.assertIsNone(bundle["rows"][0][18])
         self.assertEqual(bundle["rows"][0][19], "False")
         self.assertEqual(bundle["rows"][0][20], "")
-        self.assertRegex(bundle["rows"][0][21], r"^[0-9a-f]{32}$")
+        self.assertEqual(bundle["rows"][0][21], "")
+        self.assertRegex(bundle["rows"][0][22], r"^[0-9a-f]{32}$")
         self.assertNotIn("U1", json.dumps(bundle))
         self.assertEqual(len(bundle["predictions"]), 6)
         self.assertIn('["Surya Hospital","12"]', bundle["predictions"])

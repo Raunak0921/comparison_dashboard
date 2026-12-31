@@ -177,16 +177,12 @@ class ModuleSelectionRouteTests(unittest.TestCase):
                     self.assertIn("/api/opd-services", body)
                     self.assertIn("buildOfflineData", body)
                     self.assertIn("missing filter data", body)
-                    self.assertIn("/api/export.csv?", body)
-                    self.assertIn("fetchOfflineRecords", body)
-                    self.assertIn("data.offlineRecords = await fetchOfflineRecords", body)
+                    self.assertIn('includeRecords: "true"', body)
+                    self.assertNotIn("/api/export.csv?", body)
+                    self.assertNotIn("parseCsv", body)
+                    self.assertIn("data.offlineRecords", body)
                     self.assertIn(
                         "offlineSnapshot.data.offlineRecords",
-                        body,
-                    )
-                    self.assertIn("parseCsv", body)
-                    self.assertIn(
-                        '["opd", "service", "emergency", "daycare"].includes(type)',
                         body,
                     )
 
@@ -356,7 +352,7 @@ class ModuleSelectionRouteTests(unittest.TestCase):
                     self.assertIn("OPD Services", page)
                     self.assertIn("/opd-services/app.js", page)
                     self.assertIn(
-                        'src="/opd-services/app.js?v=service-date-6" defer',
+                        'src="/opd-services/app.js?v=all-hospital-kpis-1" defer',
                         page,
                     )
                     self.assertIn('id="downloadDashboardButton"', page)

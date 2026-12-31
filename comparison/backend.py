@@ -420,6 +420,7 @@ def calculate_kpis(
     target=DEFAULT_TARGET,
     period_start=None,
     period_end=None,
+    admission_rows=None,
 ):
     revenues = revenue_totals(df)
     revenue = revenues["total"]
@@ -431,7 +432,9 @@ def calculate_kpis(
 
     opd_consultation = len(opd_consultation_records(df))
 
-    admissions = len(admission_event_records(df))
+    admissions = len(
+        admission_event_records(df) if admission_rows is None else admission_rows
+    )
     discharges = len(discharge_df)
 
     bed_days = pd.to_numeric(
@@ -514,6 +517,7 @@ def calculate_dashboard_metrics(
     hospital,
     period_start=None,
     period_end=None,
+    admission_rows=None,
 ):
     kpis = calculate_kpis(
         filtered_df,
@@ -521,6 +525,7 @@ def calculate_dashboard_metrics(
         monthly_revenue_target(hospital),
         period_start,
         period_end,
+        admission_rows,
     )
     opd_gross, opd_discount = opd_gross_and_discount(filtered_df)
     kpis["opd_gross_amount"] = opd_gross
@@ -1080,11 +1085,8 @@ def panel_performance_outstanding(df, bill_rows=None):
         collection = received_amounts.where(
             received_available & received_amounts.notna(), 0
         )
-        collection.loc[cash_panel] = (
-            ipd.loc[cash_panel, "Service Final Amount"]
-            - cash_due.loc[cash_panel]
-        )
-        pending = credit_due.where(~cash_panel, cash_due)
+        due_amounts = credit_due.where(~cash_panel, cash_due)
+        pending = (due_amounts.abs() - collection).clip(lower=0)
         ipd["Settlement Amount Received"] = received_amounts.fillna(0)
         ipd["Cash Due"] = cash_due
         ipd["Credit Due"] = credit_due
@@ -1175,9 +1177,12 @@ def panel_performance_outstanding(df, bill_rows=None):
         ).fillna(0)
         cash_panel = bill_rows["Panel Name"].str.casefold().eq("cash")
         bill_rows["Collection"] = bill_rows["Settlement Amount Received"]
-        bill_rows["Pending"] = bill_rows["Credit Due"].where(
+        due_amounts = bill_rows["Credit Due"].where(
             ~cash_panel, bill_rows["Cash Due"]
         )
+        bill_rows["Pending"] = (
+            due_amounts.abs() - bill_rows["Settlement Amount Received"]
+        ).clip(lower=0)
         bill_summary = (
             bill_rows.groupby("Panel Name", as_index=False)
             .agg(

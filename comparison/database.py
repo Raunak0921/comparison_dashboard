@@ -191,6 +191,16 @@ def init_database():
                 source_file_sql = _quote_identifier(
                     existing_by_key["source_file"]
                 )
+                connection.execute(
+                    f"""
+                    CREATE INDEX IF NOT EXISTS
+                        idx_hospital_data_legacy_combined_opd
+                    ON hospital_data (
+                        {source_file_sql}, lower(trim({type_sql}))
+                    )
+                    WHERE {source_file_sql} = 'Combined raw reports'
+                    """
+                )
                 # Legacy combined service rows stored Service Date in DOA.
                 connection.execute(
                     f"""
@@ -225,6 +235,11 @@ def init_database():
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS idx_hospital_data_dataset_id "
                 "ON hospital_data (dataset_id, id)"
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_hospital_data_dataset_listing "
+                "ON hospital_data "
+                "(dataset_id, source_file, hospital_name, upload_hash, id, upload_date)"
             )
             connection.execute(
                 """

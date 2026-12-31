@@ -21,7 +21,8 @@ const OFFLINE_FIELDS = {
   serviceDate: 18,
   settlementReceivedAvailable: 19,
   fileId: 20,
-  patientKey: 21,
+  sourcePanel: 21,
+  patientKey: 22,
 };
 const OFFLINE_PERIODS = ["1-10 Days", "11-20 Days", "21-31 Days"];
 const OFFLINE_MONTHS = [
@@ -362,6 +363,50 @@ function offlineFilter(rows, months = [], periods = []) {
   });
 }
 
+function offlineAdmissionEvents(rows) {
+  const admissions = rows.filter(
+    (row) => offlineField(row, "type") === "Admission",
+  );
+  const admissionKeys = new Set();
+  const hospitalName = (row) => (
+    window.__OFFLINE_DATA__.datasets[offlineField(row, "dataset")]?.hospital_name || ""
+  );
+  const patientKey = (row) => String(offlineField(row, "patientKey") || "").trim();
+  const eventKey = (row, date) => JSON.stringify([
+    hospitalName(row), patientKey(row), date,
+  ]);
+
+  admissions.forEach((row) => {
+    const date = offlineField(row, "doa");
+    const patient = patientKey(row);
+    if (date && patient) admissionKeys.add(eventKey(row, date));
+  });
+
+  const fallbackKeys = new Set();
+  const fallbackAdmissions = [];
+  rows.forEach((row) => {
+    if (offlineField(row, "type") !== "Discharge") return;
+    const date = offlineField(row, "doa");
+    if (!date) return;
+    const patient = patientKey(row);
+    const key = eventKey(row, date);
+    if (patient && admissionKeys.has(key)) return;
+    if (patient && fallbackKeys.has(key)) return;
+    if (patient) fallbackKeys.add(key);
+    const admission = row.slice();
+    admission[OFFLINE_FIELDS.type] = "Admission";
+    fallbackAdmissions.push(admission);
+  });
+
+  return admissions.concat(fallbackAdmissions);
+}
+
+function offlineFilteredAdmissionEvents(rows, start, end, months, periods, hasRange) {
+  const admissions = offlineAdmissionEvents(rows);
+  const ranged = hasRange ? offlineFilterRange(admissions, start, end) : admissions;
+  return offlineFilter(ranged, months, periods);
+}
+
 function offlineSum(rows, predicate, field) {
   return rows.reduce((total, row) => total + (predicate(row) ? Number(offlineField(row, field) || 0) : 0), 0);
 }
@@ -478,10 +523,11 @@ function offlineDashboardTarget(monthlyTarget, start, end, months, periods) {
 
 function offlineKpis(
   rows, hospital, target, selectedDays = offlineSelectedDays(rows),
+  admissionRows = rows.filter((row) => offlineField(row, "type") === "Admission"),
 ) {
   const discharge = (row) => offlineField(row, "type") === "Discharge";
   const opd = offlineIsOpdRevenue;
-  const admissions = rows.filter((row) => offlineField(row, "type") === "Admission").length;
+  const admissions = admissionRows.length;
   const discharges = rows.filter(discharge);
   const bedDays = offlineSum(rows, discharge, "bedDays");
   const beds = offlineTotalBedCapacity(hospital);
@@ -610,19 +656,17 @@ function offlineServices(rows) {
 function offlineCharts(
   rows, kpis, months, monthlyTarget, selectedRange, periods,
   yearlyTrends = false, selectedDays = null, panelBillRows = [],
+  admissionRows = rows.filter((row) => offlineField(row, "type") === "Admission"),
 ) {
   const discharge = (row) => offlineField(row, "type") === "Discharge";
-  const admission = (row) => offlineField(row, "type") === "Admission";
+  const admission = () => true;
   const opd = offlineIsOpdRevenue;
   const isConsultation = offlineConsultationMatcher();
   const datedDischarges = rows.filter((row) => discharge(row) && offlineField(row, "dod"));
   const granularity = yearlyTrends ? "yearly"
     : new Set(datedDischarges.map((row) => offlineField(row, "dod"))).size > 45 ? "monthly" : "daily";
   const patientFlow = new Map();
-  rows.forEach((row) => {
-    const type = offlineField(row, "type");
-    if (!["Admission", "Discharge"].includes(type)) return;
-    const date = type === "Discharge" ? offlineField(row, "dod") : offlineField(row, "doa");
+  const addPatientFlow = (type, date) => {
     if (!date) return;
     if (yearlyTrends && (
       (selectedRange?.start && date.slice(0, 4) < selectedRange.start.slice(0, 4))
@@ -635,6 +679,12 @@ function offlineCharts(
     const rowData = patientFlow.get(label);
     const key = type === "Admission" ? "Admissions" : "Discharges";
     rowData[key] = (rowData[key] || 0) + 1;
+  };
+  rows.filter(discharge).forEach((row) => {
+    addPatientFlow("Discharge", offlineField(row, "dod"));
+  });
+  admissionRows.forEach((row) => {
+    addPatientFlow("Admission", offlineField(row, "doa"));
   });
   const periodRevenue = new Map(OFFLINE_PERIODS.map((period) => [period, 0]));
   const periodDischarges = new Map(OFFLINE_PERIODS.map((period) => [period, 0]));
@@ -681,74 +731,146 @@ function offlineCharts(
   const periodDischargeRows = [...periodDischarges.entries()].map(([label, value]) => ({ label, value }));
   const services = offlineServices(rows);
   const panelTotals = new Map();
+  const tpaSourceTotals = new Map();
+  const rowIdentity = (row) => (
+    `${offlineField(row, "dataset")}|${String(offlineField(row, "fileId") || "").trim()}`
+  );
   const billFileIds = new Set(panelBillRows
-    .map((row) => String(offlineField(row, "fileId") || "").trim())
-    .filter(Boolean));
+    .map(rowIdentity)
+    .filter((identity) => !identity.endsWith("|"))
+  );
+  const billUhidCounts = new Map();
+  panelBillRows.forEach((row) => {
+    const uhid = String(offlineField(row, "patientKey") || "").trim();
+    if (uhid) billUhidCounts.set(uhid, (billUhidCounts.get(uhid) || 0) + 1);
+  });
+  const billUhidKeys = new Set(panelBillRows
+    .filter((row) => {
+      const uhid = String(offlineField(row, "patientKey") || "").trim();
+      return uhid && billUhidCounts.get(uhid) === 1;
+    })
+    .map((row) => (
+      `${offlineField(row, "dataset")}|${String(offlineField(row, "patientKey") || "").trim()}`
+    )));
+  const dischargeUhidCounts = new Map();
+  rows.filter(discharge).forEach((row) => {
+    const uhid = String(offlineField(row, "patientKey") || "").trim();
+    if (uhid) {
+      const key = `${offlineField(row, "dataset")}|${uhid}`;
+      dischargeUhidCounts.set(key, (dischargeUhidCounts.get(key) || 0) + 1);
+    }
+  });
+  const isBillMatched = (row) => {
+    const fileId = String(offlineField(row, "fileId") || "").trim();
+    if (fileId && billFileIds.has(rowIdentity(row))) return true;
+    const uhid = String(offlineField(row, "patientKey") || "").trim();
+    const key = `${offlineField(row, "dataset")}|${uhid}`;
+    return uhid && billUhidKeys.has(key) && dischargeUhidCounts.get(key) === 1;
+  };
+  const makePanel = (Panel) => ({
+    Panel,
+    "IPD Revenue": 0,
+    "Settlement Amount Received": 0,
+    "Cash Due": 0,
+    "Credit Due": 0,
+    Collection: 0,
+    Pending: 0,
+  });
+  const addToPanel = (totals, Panel) => {
+    if (!totals.has(Panel)) totals.set(Panel, makePanel(Panel));
+    return totals.get(Panel);
+  };
   rows.forEach((row) => {
     if (!discharge(row)) return;
     const Panel = String(offlineField(row, "panel") || "").trim() || "Unknown";
+    const sourcePanel = String(offlineField(row, "sourcePanel") || "").trim()
+      || "Unknown / Not Assigned";
     const isCash = Panel.toLowerCase() === "cash";
     const revenue = Number(offlineField(row, "amount") || 0);
     const cashDue = Number(offlineField(row, "cash") || 0);
     const creditDue = Number(offlineField(row, "credit") || 0);
     const received = offlineField(row, "settlementReceived");
-    const receivedAvailable = offlineHasReceivedAmount(row);
-    let collection = 0;
-    if (isCash) {
-      collection = revenue - cashDue;
-    } else if (receivedAvailable && received !== null && received !== undefined && received !== "") {
-      collection = Number(received) || 0;
-    }
-    const panel = panelTotals.get(Panel) || {
-      Panel,
-      "IPD Revenue": 0,
-      "Settlement Amount Received": 0,
-      "Cash Due": 0,
-      "Credit Due": 0,
-      Collection: 0,
-      Pending: 0,
-    };
+    const collection = offlineHasReceivedAmount(row)
+      && received !== null && received !== undefined && received !== ""
+      ? Number(received) || 0 : 0;
+    const panel = addToPanel(panelTotals, Panel);
     panel["IPD Revenue"] += revenue;
-    const fileId = String(offlineField(row, "fileId") || "").trim();
-    if (!fileId || !billFileIds.has(fileId)) {
+    const matchedBill = isBillMatched(row);
+    if (!matchedBill) {
       panel["Settlement Amount Received"] += Number(received) || 0;
       panel["Cash Due"] += cashDue;
       panel["Credit Due"] += creditDue;
       panel.Collection += collection;
-      panel.Pending += isCash ? cashDue : creditDue;
+      panel.Pending += Math.max(
+        0, Math.abs(isCash ? cashDue : creditDue) - collection,
+      );
     }
-    panelTotals.set(Panel, panel);
+    if (Panel.toLowerCase() === "tpa") {
+      const source = addToPanel(tpaSourceTotals, sourcePanel);
+      source["IPD Revenue"] += revenue;
+      if (!matchedBill) {
+        source["Settlement Amount Received"] += Number(received) || 0;
+        source["Cash Due"] += cashDue;
+        source["Credit Due"] += creditDue;
+        source.Collection += collection;
+        source.Pending += Math.max(0, Math.abs(creditDue) - collection);
+      }
+    }
   });
   const billTotals = new Map();
   panelBillRows.forEach((row) => {
     const Panel = String(offlineField(row, "panel") || "").trim() || "Unknown";
+    const sourcePanel = String(offlineField(row, "sourcePanel") || "").trim()
+      || "Unknown / Not Assigned";
     const bill = billTotals.get(Panel) || {
-      received: 0, cashDue: 0, creditDue: 0,
+      received: 0, cashDue: 0, creditDue: 0, pending: 0, sourcePanels: new Map(),
     };
-    bill.received += Number(offlineField(row, "settlementReceived")) || 0;
-    bill.cashDue += Number(offlineField(row, "cash")) || 0;
-    bill.creditDue += Number(offlineField(row, "credit")) || 0;
+    const received = Number(offlineField(row, "settlementReceived")) || 0;
+    const cashDue = Number(offlineField(row, "cash")) || 0;
+    const creditDue = Number(offlineField(row, "credit")) || 0;
+    bill.received += received;
+    bill.cashDue += cashDue;
+    bill.creditDue += creditDue;
+    bill.pending += Math.max(
+      0, Math.abs(Panel.toLowerCase() === "cash" ? cashDue : creditDue) - received,
+    );
+    if (Panel.toLowerCase() === "tpa") {
+      const sourceBill = bill.sourcePanels.get(sourcePanel) || {
+        received: 0, cashDue: 0, creditDue: 0, pending: 0,
+      };
+      sourceBill.received += received;
+      sourceBill.cashDue += cashDue;
+      sourceBill.creditDue += creditDue;
+      sourceBill.pending += Math.max(0, Math.abs(creditDue) - received);
+      bill.sourcePanels.set(sourcePanel, sourceBill);
+    }
     billTotals.set(Panel, bill);
   });
   billTotals.forEach((bill, Panel) => {
-    const panel = panelTotals.get(Panel) || {
-      Panel,
-      "IPD Revenue": 0,
-      "Settlement Amount Received": 0,
-      "Cash Due": 0,
-      "Credit Due": 0,
-      Collection: 0,
-      Pending: 0,
-    };
+    const panel = addToPanel(panelTotals, Panel);
     panel["Settlement Amount Received"] += bill.received;
     panel["Cash Due"] += bill.cashDue;
     panel["Credit Due"] += bill.creditDue;
     panel.Collection += bill.received;
-    panel.Pending += Panel.toLowerCase() === "cash"
-      ? bill.cashDue : bill.creditDue;
-    panelTotals.set(Panel, panel);
+    panel.Pending += bill.pending;
+    bill.sourcePanels.forEach((sourceBill, sourcePanel) => {
+      const source = addToPanel(tpaSourceTotals, sourcePanel);
+      source["Settlement Amount Received"] += sourceBill.received;
+      source["Cash Due"] += sourceBill.cashDue;
+      source["Credit Due"] += sourceBill.creditDue;
+      source.Collection += sourceBill.received;
+      source.Pending += sourceBill.pending;
+    });
   });
-  const panels = [...panelTotals.values()]
+  const panels = [...panelTotals.values()].map((panel) => (
+    panel.Panel.toLowerCase() === "tpa"
+      ? {
+        ...panel,
+        sourcePanels: [...tpaSourceTotals.values()]
+          .sort((a, b) => b["IPD Revenue"] - a["IPD Revenue"]),
+      }
+      : panel
+  ))
     .sort((a, b) => b["IPD Revenue"] - a["IPD Revenue"]);
   return {
     revenueTrend,
@@ -756,8 +878,8 @@ function offlineCharts(
     opdDaily: opdTrend,
     dischargeDepartments: offlineRanked(offlineGroup(rows, discharge, "department")),
     dischargeDoctors: offlineRanked(offlineGroup(rows, discharge, "doctor")),
-    admissionDepartments: offlineRanked(offlineGroup(rows, admission, "department")),
-    admissionDoctors: offlineRanked(offlineGroup(rows, admission, "doctor")),
+    admissionDepartments: offlineRanked(offlineGroup(admissionRows, admission, "department")),
+    admissionDoctors: offlineRanked(offlineGroup(admissionRows, admission, "doctor")),
     ipdRevenueDepartments: offlineRanked(offlineGroup(rows, discharge, "department", "amount", null)),
     ipdRevenueDoctors: offlineRanked(offlineGroup(rows, discharge, "doctor", "amount", null)),
     opdDoctors: offlineRanked(offlineGroup(
@@ -780,8 +902,14 @@ function offlineCharts(
       opdDaily: { value: trendTotal(opdTrend) },
       dischargeDepartments: { value: totalFor(discharge, "department") },
       dischargeDoctors: { value: totalFor(discharge, "doctor") },
-      admissionDepartments: { value: totalFor(admission, "department") },
-      admissionDoctors: { value: totalFor(admission, "doctor") },
+      admissionDepartments: {
+        value: [...offlineGroup(admissionRows, admission, "department").values()]
+          .reduce((total, value) => total + value, 0),
+      },
+      admissionDoctors: {
+        value: [...offlineGroup(admissionRows, admission, "doctor").values()]
+          .reduce((total, value) => total + value, 0),
+      },
       ipdRevenueDepartments: { value: totalFor(discharge, "department", "amount") },
       ipdRevenueDoctors: { value: totalFor(discharge, "doctor", "amount") },
       opdDoctors: {
@@ -804,7 +932,7 @@ function offlineCharts(
     insights: offlineInsights(rows, monthlyTarget, selectedDays),
     granularity,
     dischargeCount: rows.filter(discharge).length,
-    admissionCount: rows.filter(admission).length,
+    admissionCount: admissionRows.length,
   };
 }
 
@@ -843,11 +971,14 @@ function offlineDashboard(query) {
     ? offlineFilterRange(allRows, start, end)
     : allRows;
   const rows = offlineFilter(inRange, months, periods);
+  const admissionRows = offlineFilteredAdmissionEvents(
+    allRows, start, end, months, periods, hasSelectedRange,
+  );
   const monthlyTarget = offlineMonthlyTarget(hospital);
   const target = offlineDashboardTarget(monthlyTarget, start, end, months, periods);
   const selectedDays = offlineSelectedDays(allRows, months, periods, { start, end });
   const kpis = offlineKpis(
-    rows, hospital, target, selectedDays,
+    rows, hospital, target, selectedDays, admissionRows,
   );
   return {
     hasData: true,
@@ -864,7 +995,61 @@ function offlineDashboard(query) {
       !hasSelectedRange && !months.length && !periods.length,
       selectedDays,
       panelBillRows,
+      admissionRows,
     ),
+  };
+}
+
+function offlineDashboardHospitalKpis(query) {
+  const hospitals = [...new Set(
+    window.__OFFLINE_DATA__.datasets.map((item) => item.hospital_name),
+  )].sort();
+  const months = query.searchParams.getAll("month");
+  const periods = query.searchParams.getAll("period");
+  const requestedStart = query.searchParams.get("startDate");
+  const requestedEnd = query.searchParams.get("endDate");
+  const hasSelectedRange = Boolean(requestedStart && requestedEnd);
+
+  return {
+    hospitalKpis: hospitals.map((hospital) => {
+      const allRows = offlineHospitalRows(hospital).filter((row) =>
+        String(offlineField(row, "type") || "").trim().toLowerCase() !== "bill");
+      const dateRange = offlineDatePickerOptions(allRows).dateRange;
+      let start = dateRange.start;
+      let end = dateRange.end;
+      if (hasSelectedRange) {
+        if (!start || !end || requestedEnd < start || requestedStart > end) {
+          return {
+            hasData: true,
+            dataset: { hospital_name: hospital },
+            recordCount: 0,
+            kpis: offlineKpis([], hospital, 0, 0),
+          };
+        }
+        start = requestedStart > start ? requestedStart : start;
+        end = requestedEnd < end ? requestedEnd : end;
+      }
+
+      const inRange = hasSelectedRange
+        ? offlineFilterRange(allRows, start, end)
+        : allRows;
+      const filtered = offlineFilter(inRange, months, periods);
+      const admissionRows = offlineFilteredAdmissionEvents(
+        allRows, start, end, months, periods, hasSelectedRange,
+      );
+      const selectedDays = offlineSelectedDays(
+        allRows, months, periods, { start, end },
+      );
+      const target = offlineDashboardTarget(
+        offlineMonthlyTarget(hospital), start, end, months, periods,
+      );
+      return {
+        hasData: true,
+        dataset: { hospital_name: hospital },
+        recordCount: filtered.length,
+        kpis: offlineKpis(filtered, hospital, target, selectedDays, admissionRows),
+      };
+    }),
   };
 }
 
@@ -1665,6 +1850,8 @@ function offlineComparisonPair(rows, query) {
     : rows.filter((row) => window.__OFFLINE_DATA__.datasets[row[0]].hospital_name === hospital);
   const first = offlinePeriodRows(scoped, filters, "1");
   const second = offlinePeriodRows(scoped, filters, "2");
+  const firstAdmissions = offlineAdmissionEvents(first);
+  const secondAdmissions = offlineAdmissionEvents(second);
   if (!first.length || !second.length) {
     return { hasData: false, message: `No records found for the ${!first.length ? "first" : "second"} comparison period.` };
   }
@@ -1723,8 +1910,8 @@ function offlineComparisonPair(rows, query) {
     }, 0);
   });
   const kpis = [
-    offlineKpis(first, hospital, targets[0], selectedDays[0]),
-    offlineKpis(second, hospital, targets[1], selectedDays[1]),
+    offlineKpis(first, hospital, targets[0], selectedDays[0], firstAdmissions),
+    offlineKpis(second, hospital, targets[1], selectedDays[1], secondAdmissions),
   ];
   const metricDefs = [
     ["Revenue", "revenue", "currency"], ["IPD revenue", "ipd_revenue", "currency"],
@@ -1773,12 +1960,12 @@ function offlineComparisonPair(rows, query) {
     countBy(second, (row) => offlineField(row, "type") === "Discharge", "doctor"),
   ];
   const admissionDepartments = [
-    countBy(first, (row) => offlineField(row, "type") === "Admission", "department"),
-    countBy(second, (row) => offlineField(row, "type") === "Admission", "department"),
+    countBy(firstAdmissions, () => true, "department"),
+    countBy(secondAdmissions, () => true, "department"),
   ];
   const admissionDoctors = [
-    countBy(first, (row) => offlineField(row, "type") === "Admission", "doctor"),
-    countBy(second, (row) => offlineField(row, "type") === "Admission", "doctor"),
+    countBy(firstAdmissions, () => true, "doctor"),
+    countBy(secondAdmissions, () => true, "doctor"),
   ];
   const ipdRevenueDepartments = [
     countBy(first, (row) => offlineField(row, "type") === "Discharge", "department", "amount", null),
@@ -1826,7 +2013,9 @@ function offlineComparisonPair(rows, query) {
     [left, right].map((group) => [...group.values()].reduce((total, value) => total + value, 0)),
   ]));
   const comparisonTrends = {
-    admissions: offlineComparisonCountTrend(first, second, filters, "Admission", "IPD admission"),
+    admissions: offlineComparisonCountTrend(
+      first, second, filters, "Admission", "IPD admission",
+    ),
     discharges: offlineComparisonCountTrend(first, second, filters, "Discharge", "IPD discharge"),
     opdConsultations: offlineComparisonCountTrend(first, second, filters, "opd", "OPD consultation"),
     revenue: offlineComparisonCountTrend(first, second, filters, "revenue", "Total revenue"),
@@ -1862,16 +2051,16 @@ function offlineComparisonPair(rows, query) {
     },
     ipdAdmissions: {
       departments: pairMoverRows(
-        countBy(first, (row) => offlineField(row, "type") === "Admission", "department"),
-        countBy(second, (row) => offlineField(row, "type") === "Admission", "department"),
+        countBy(firstAdmissions, () => true, "department"),
+        countBy(secondAdmissions, () => true, "department"),
       ),
       doctors: pairMoverRows(
-        countBy(first, (row) => offlineField(row, "type") === "Admission", "doctor"),
-        countBy(second, (row) => offlineField(row, "type") === "Admission", "doctor"),
+        countBy(firstAdmissions, () => true, "doctor"),
+        countBy(secondAdmissions, () => true, "doctor"),
       ),
       panels: pairMoverRows(
-        countBy(first, (row) => offlineField(row, "type") === "Admission", "panel"),
-        countBy(second, (row) => offlineField(row, "type") === "Admission", "panel"),
+        countBy(firstAdmissions, () => true, "panel"),
+        countBy(secondAdmissions, () => true, "panel"),
       ),
     },
     opdConsultations: {
@@ -2128,7 +2317,8 @@ window.fetch = async (input, options = {}) => {
           const headers = ["DOA", "DOD", "Type", "Month", "Dept. Name", "Doctor Name",
             "Panel Name", "Room Category", "Settlement Amount Approved", "Service Type",
             "Service Name", "Service Final Amount", "Cash Due", "Credit Due", "Bed Days",
-            "Service Amount", "Settlement Amount Received", "Service Date"];
+            "Service Amount", "Settlement Amount Received", "Service Date", "File Id",
+            "Source Panel Name"];
           rows = filtered.map((row) => Object.fromEntries(headers.map((header, index) =>
             [header, row[index + 1] ?? ""])));
         }
@@ -2158,6 +2348,8 @@ window.fetch = async (input, options = {}) => {
       payload = offlineRoomCategoryDashboard(url);
     } else if (pathname === "/api/dashboard") {
       payload = offlineDashboard(url);
+    } else if (pathname === "/api/dashboard/hospital-kpis") {
+      payload = offlineDashboardHospitalKpis(url);
     } else if (pathname === "/api/comparison/options") {
       payload = offlineComparisonOptions();
     } else if (pathname === "/api/comparison") {

@@ -213,6 +213,16 @@ class UploadManagementTests(unittest.TestCase):
             rows = list(csv.DictReader(
                 StringIO(response.read().decode("utf-8-sig"))
             ))
+            connection.request(
+                "GET",
+                "/api/export.csv?hospital=NIMMS%20Multi%20Super%20Speciality%20Hospital"
+                "&startDate=2025-03-01&endDate=2025-03-31",
+                headers={"Cookie": "session=test"},
+            )
+            ranged_response = connection.getresponse()
+            ranged_rows = list(csv.DictReader(
+                StringIO(ranged_response.read().decode("utf-8-sig"))
+            ))
             connection.close()
         finally:
             httpd.shutdown()
@@ -235,6 +245,11 @@ class UploadManagementTests(unittest.TestCase):
         self.assertEqual(rows_by_uhid["FUTURE-DATE"]["DOA"], "2099-03-23")
         self.assertEqual(rows_by_uhid["FUTURE-DATE"]["Dept. Name"], "Emergency")
         self.assertEqual(rows_by_uhid["NO-DATE"]["DOA"], "")
+        self.assertEqual(ranged_response.status, 200)
+        self.assertEqual(
+            {row["UHID"] for row in ranged_rows},
+            {"PRIVATE-UHID"},
+        )
 
     def test_plausible_picker_dates_ignore_outliers_but_full_range_keeps_rows(self):
         shared = {

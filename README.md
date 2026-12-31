@@ -125,12 +125,26 @@ their data available here.
 
 The existing Windows Task Scheduler task can run `website_data_scraper.py`
 once at 10:30; no second schedule is needed. By default, each run scrapes
-NIMMS Multi Super Speciality Hospital and then Surya sequentially. For each
-hospital it downloads Admission and Discharge reports for IPD and the Service
-report for OPD, then imports
-that hospital's complete report batch into its own dashboard dataset. Each
-hospital uses its own credentials and output folder. Put both credential
-pairs in the `.env` file next to `website_data_scraper.py`:
+NIMMS Multi Super Speciality Hospital, Surya Hospital, NIMMS Dadri, and Vedansh
+Hospital sequentially. Each hospital is imported into its own dashboard
+dataset. NIMMS Dadri downloads Admission, Discharge, Service, and Bill reports;
+Vedansh downloads Admission, Discharge, and Service only. The original NIMMS
+and Surya configurations continue to download all four reports.
+
+Put each hospital's NuvertOS username and password in the `.env` file next to
+`website_data_scraper.py`. Use the matching environment variable names below;
+do not put real credentials in source code or commit the `.env` file:
+
+```text
+SITE_USERNAME=...
+SITE_PASSWORD=...
+SURYA_SITE_USERNAME=...
+SURYA_SITE_PASSWORD=...
+NIMMS_DADRI_SITE_USERNAME=...
+NIMMS_DADRI_SITE_PASSWORD=...
+VEDANSH_SITE_USERNAME=...
+VEDANSH_SITE_PASSWORD=...
+```
 
 The currently registered task invokes
 `C:\Users\ASUS\Downloads\website_data_scraper.py`; keep that copy in sync with
@@ -152,27 +166,25 @@ It preserves Service Date and marks imported rows as `Type = Service`. This
 keeps service rows out of Admission counts and makes them available to OPD
 revenue and charts.
 
-```text
-SITE_USERNAME=...
-SITE_PASSWORD=...
-SURYA_SITE_USERNAME=...
-SURYA_SITE_PASSWORD=...
-```
-
 The default dashboard path is
 `C:\Users\ASUS\Downloads\rishu (2)\rishu`; set `DASHBOARD_APP_DIR` if the
 project is installed elsewhere. NIMMS Multi Super Speciality Hospital reports
 default to `C:\Users\ASUS\Desktop\nvos_to_db`; Surya reports default to
-`C:\Users\ASUS\Desktop\ns to sdb`. Set `DASHBOARD_SCRAPER_FOLDER` or
-`SURYA_SCRAPER_FOLDER` in both the dashboard and scheduled-task environments
-if either folder is moved. A `SCRAPER_HOSPITAL` value explicitly set in the
-Windows/Task Scheduler environment runs only that hospital; a value in `.env`
-does not override the default both-hospitals run. The scraper uses headless
-Chrome by default so it can run unattended; set `SCRAPER_HEADLESS=0` only
-when running it interactively to watch the browser.
+`C:\Users\ASUS\Desktop\ns to sdb`; NIMMS Dadri reports default to
+`C:\Users\ASUS\Desktop\novs_to_ndb`; Vedansh reports default to
+`C:\Users\ASUS\Desktop\nvos_to_vdb`. Set the corresponding
+`DASHBOARD_SCRAPER_FOLDER`, `SURYA_SCRAPER_FOLDER`,
+`NIMMS_DADRI_SCRAPER_FOLDER`, or `VEDANSH_SCRAPER_FOLDER` environment variable
+if a folder is moved. A `SCRAPER_HOSPITAL` value explicitly set in the
+Windows/Task Scheduler environment runs only that hospital; without it, all
+four are run. The scraper uses headless Chrome by default so it can run
+unattended; set `SCRAPER_HEADLESS=0` only when running interactively. If a
+NuvertOS login attempt fails, it retries once before reporting an error.
 
-The importer recognizes the timestamped Admission, Discharge, and Service
-workbooks and selects only the newest complete batch; other recognized files
+The importer recognizes timestamped report workbooks and selects only the
+newest complete batch. Dadri requires all four reports; Vedansh requires
+Admission, Discharge, and Service and ignores Bill reports. Other hospitals
+keep their existing behavior, where Bill is optional. Other recognized files
 in the scraper folder are never imported. That batch replaces the active
 scraper window while separately uploaded reports are preserved. When the
 window advances, dates that fall before the new window are saved in

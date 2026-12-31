@@ -48,6 +48,7 @@ const state = {
   chartFrame: 0,
   charts: [],
   dashboardRequestId: 0,
+  dashboardDataCache: new Map(),
   comparisonMoverMetric: "ipdRevenue",
   comparisonMoverDimension: "departments",
   comparisonExpandedPanelCategories: new Set(),
@@ -560,7 +561,7 @@ async function initialize() {
       request("/api/dashboard?hospital=All%20Hospitals"),
     ]);
     state.options = options;
-    startDevelopmentReload();
+    if (window.__OFFLINE_REPORT__ !== true) startDevelopmentReload();
     $("#upload-management").open = false;
     addOptions($("#hospital-select"), ["All Hospitals", ...dashboardHospitalNames(options)], {
       selected: "All Hospitals",
@@ -568,7 +569,12 @@ async function initialize() {
     addOptions($("#upload-hospital-select"), DASHBOARD_HOSPITALS, {
       selected: "NIMMS Multi Super Speciality Hospital",
     });
-    addOptions($("#scraper-hospital-select"), ["NIMMS Multi Super Speciality Hospital", "Surya Hospital"], {
+    addOptions($("#scraper-hospital-select"), [
+      "NIMMS Multi Super Speciality Hospital",
+      "Surya Hospital",
+      "NIMMS Dadri",
+      "Vedansh Hospital",
+    ], {
       selected: "NIMMS Multi Super Speciality Hospital",
     });
     addOptions($("#comparison-hospital"), ["All Hospitals", ...DASHBOARD_HOSPITALS], {
@@ -591,7 +597,10 @@ function bindEvents() {
   $("#hospital-select").addEventListener("change", async () => {
     state.sectionRefreshNeeded.overview = true;
     state.sectionRefreshNeeded["room-category"] = true;
-    setOverviewChartsVisible($("#hospital-select").value !== "All Hospitals");
+    setOverviewChartsVisible(
+      $("#hospital-select").value !== "All Hospitals"
+      || window.__OFFLINE_REPORT__ === true,
+    );
     resetRangeStates();
     $("#range-type").value = "Full Range";
     updateRangeControlVisibility();
@@ -1236,7 +1245,17 @@ async function loadDashboard(preloadedData = null) {
       }
       filters.month.forEach((month) => query.append("month", month));
       filters.period.forEach((period) => query.append("period", period));
-      data = await request(`/api/dashboard?${query.toString()}`);
+      const cacheKey = `/api/dashboard?${query.toString()}`;
+      const cached = state.dashboardDataCache.get(cacheKey);
+      if (cached) {
+        data = structuredClone(cached);
+      } else {
+        data = await request(cacheKey);
+        state.dashboardDataCache.set(cacheKey, structuredClone(data));
+        if (state.dashboardDataCache.size > 40) {
+          state.dashboardDataCache.delete(state.dashboardDataCache.keys().next().value);
+        }
+      }
     }
     if (requestId !== state.dashboardRequestId) return;
     const restoreRange = rangeView === state.activeRangeView
@@ -1508,7 +1527,8 @@ async function renderDashboard(data, requestId, filters = selectedFilters()) {
   updateHeaderDateRange();
   const selectedHospital = $("#hospital-select").value;
   const isAllHospitals = selectedHospital === "All Hospitals";
-  setOverviewChartsVisible(!isAllHospitals);
+  const showOverviewCharts = !isAllHospitals || window.__OFFLINE_REPORT__ === true;
+  setOverviewChartsVisible(showOverviewCharts);
   const sections = $("#hospital-kpi-sections");
   sections.replaceChildren();
   const appendKpiSection = (name, kpis) => {
@@ -1561,7 +1581,7 @@ async function renderDashboard(data, requestId, filters = selectedFilters()) {
     );
   }
 
-  if (!isAllHospitals) {
+  if (showOverviewCharts) {
     const yearly = data.charts.granularity === "yearly";
     [
       ["#revenue-chart", yearly ? "IPD revenue by year" : "IPD revenue trend"],
@@ -2294,7 +2314,7 @@ function drawPanelPerformanceChart(panels) {
       label: panel.Panel || "Unknown",
       revenue,
       collection: Number(panel.Collection || 0),
-      pending: Number(panel.Pending || 0),
+      pending: Math.abs(Number(panel.Pending || 0)),
       sourcePanels: Array.isArray(panel.sourcePanels) ? panel.sourcePanels : [],
     };
   });
@@ -3436,9 +3456,15 @@ async function exportCsv() {
     return;
   }
   const query = new URLSearchParams({ hospital: filters.hospital });
-  if (filters.range?.start && filters.range?.end) {
-    query.set("startDate", filters.range.start);
-    query.set("endDate", filters.range.end);
+  const displayedRange = state.dashboard?.selectedRange;
+  const exportRange = filters.range
+    && displayedRange?.start
+    && displayedRange?.end
+    ? displayedRange
+    : filters.range;
+  if (exportRange?.start && exportRange?.end) {
+    query.set("startDate", exportRange.start);
+    query.set("endDate", exportRange.end);
   }
   if (filters.month.length) query.set("month", filters.month.join(","));
   if (filters.period.length) query.set("period", filters.period.join(","));
@@ -3446,6 +3472,7 @@ async function exportCsv() {
 }
 
 async function refreshOptions(selectedHospital = null) {
+  state.dashboardDataCache.clear();
   resetRangeStates();
   $("#range-type").value = "Full Range";
   updateRangeControlVisibility();

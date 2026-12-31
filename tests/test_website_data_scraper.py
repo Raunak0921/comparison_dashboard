@@ -13,6 +13,69 @@ from website_data_scraper import (
 
 
 class WebsiteDataScraperTests(unittest.TestCase):
+    def test_existing_hospitals_keep_their_four_report_plans(self):
+        expected = ("Admission", "Discharge", "Service", "Bill")
+        self.assertEqual(
+            website_data_scraper.HOSPITAL_CONFIGS[
+                "NIMMS Multi Super Speciality Hospital"
+            ]["reports"],
+            expected,
+        )
+        self.assertEqual(
+            website_data_scraper.HOSPITAL_CONFIGS["Surya Hospital"]["reports"],
+            expected,
+        )
+
+    def test_hospital_report_plans_and_output_folders(self):
+        self.assertEqual(
+            website_data_scraper.HOSPITAL_CONFIGS["NIMMS Dadri"]["reports"],
+            ("Admission", "Discharge", "Service", "Bill"),
+        )
+        self.assertEqual(
+            website_data_scraper.HOSPITAL_CONFIGS["NIMMS Dadri"]["default_folder"],
+            r"C:\Users\ASUS\Desktop\novs_to_ndb",
+        )
+        self.assertEqual(
+            website_data_scraper.HOSPITAL_CONFIGS["Vedansh Hospital"]["reports"],
+            ("Admission", "Discharge", "Service"),
+        )
+        self.assertEqual(
+            website_data_scraper.HOSPITAL_CONFIGS["Vedansh Hospital"]["default_folder"],
+            r"C:\Users\ASUS\Desktop\nvos_to_vdb",
+        )
+
+    def test_login_retries_once_then_succeeds(self):
+        driver = Mock()
+        wait = Mock()
+        with (
+            patch.object(
+                website_data_scraper,
+                "_login_once",
+                side_effect=[RuntimeError("transient login error"), None],
+            ) as login_once,
+            patch.object(website_data_scraper.time, "sleep"),
+        ):
+            website_data_scraper.login(driver, wait)
+
+        self.assertEqual(login_once.call_count, 2)
+
+    def test_login_reports_failure_after_retry(self):
+        with (
+            patch.object(
+                website_data_scraper,
+                "_login_once",
+                side_effect=RuntimeError("login rejected"),
+            ) as login_once,
+            patch.object(website_data_scraper.time, "sleep"),
+        ):
+            with self.assertLogs(level="ERROR"):
+                with self.assertRaisesRegex(
+                    RuntimeError, "failed after two attempts"
+                ):
+                    website_data_scraper.login(Mock(), Mock())
+
+        self.assertEqual(login_once.call_count, 2)
+
     def test_run_report_verifies_checkbox_state_before_export(self):
         driver = Mock()
         wait = Mock()
@@ -69,6 +132,14 @@ class WebsiteDataScraperTests(unittest.TestCase):
         _validate_visit_type_selection(
             [" OPD ", "Daycare", "Emergency"],
             website_data_scraper.SERVICE_VISIT_TYPES,
+        )
+
+    def test_bill_report_selects_ipd_daycare_and_emergency(self):
+        desired = ("IPD", "Daycare", "Emergency")
+        self.assertEqual(website_data_scraper.BILL_VISIT_TYPES, desired)
+        _validate_visit_type_selection(
+            ["IPD", "Daycare", "Emergency"],
+            website_data_scraper.BILL_VISIT_TYPES,
         )
 
     def test_visit_type_selection_clears_select_all_before_selecting_ipd(self):

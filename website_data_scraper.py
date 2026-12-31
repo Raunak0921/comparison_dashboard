@@ -15,8 +15,12 @@ Create a file named ".env" in this same folder containing:
     SITE_PASSWORD=your_password_here
     SURYA_SITE_USERNAME=your_surya_email_here
     SURYA_SITE_PASSWORD=your_surya_password_here
+    NIMMS_DADRI_SITE_USERNAME=your_dadri_email_here
+    NIMMS_DADRI_SITE_PASSWORD=your_dadri_password_here
+    VEDANSH_SITE_USERNAME=your_vedansh_email_here
+    VEDANSH_SITE_PASSWORD=your_vedansh_password_here
 
-By default, each scheduled run scrapes both hospitals in sequence. Set
+By default, each scheduled run scrapes all configured hospitals in sequence. Set
 SCRAPER_HOSPITAL to a hospital name in the Windows environment to run only
 that hospital. Exports and dashboard imports remain hospital-specific.
 """
@@ -34,6 +38,7 @@ from dotenv import load_dotenv
 from openpyxl import Workbook
 from selenium import webdriver
 from selenium.webdriver.common.by import By
+from selenium.common.exceptions import TimeoutException
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.chrome.service import Service
@@ -50,19 +55,40 @@ LOGIN_URL = "https://nuvertos.com/home/"
 ADMISSION_URL = "https://nuvertos.com/his/reports/admission"
 DISCHARGE_URL = "https://nuvertos.com/his/reports/discharge"      # <-- confirm this is correct
 SERVICE_URL = "https://nuvertos.com/his/reports/service"
+DEFAULT_BILL_URL = "https://nuvertos.com/his/reports/bill"
 
 HOSPITAL_CONFIGS = {
     "NIMMS Multi Super Speciality Hospital": {
         "username_env": "SITE_USERNAME",
         "password_env": "SITE_PASSWORD",
         "folder_env": "DASHBOARD_SCRAPER_FOLDER",
+        "bill_url_env": "BILL_REPORT_URL",
         "default_folder": r"C:\Users\ASUS\Desktop\nvos_to_db",
+        "reports": ("Admission", "Discharge", "Service", "Bill"),
     },
     "Surya Hospital": {
         "username_env": "SURYA_SITE_USERNAME",
         "password_env": "SURYA_SITE_PASSWORD",
         "folder_env": "SURYA_SCRAPER_FOLDER",
+        "bill_url_env": "SURYA_BILL_REPORT_URL",
         "default_folder": r"C:\Users\ASUS\Desktop\ns to sdb",
+        "reports": ("Admission", "Discharge", "Service", "Bill"),
+    },
+    "NIMMS Dadri": {
+        "username_env": "NIMMS_DADRI_SITE_USERNAME",
+        "password_env": "NIMMS_DADRI_SITE_PASSWORD",
+        "folder_env": "NIMMS_DADRI_SCRAPER_FOLDER",
+        "bill_url_env": "NIMMS_DADRI_BILL_REPORT_URL",
+        "default_folder": r"C:\Users\ASUS\Desktop\novs_to_ndb",
+        "reports": ("Admission", "Discharge", "Service", "Bill"),
+    },
+    "Vedansh Hospital": {
+        "username_env": "VEDANSH_SITE_USERNAME",
+        "password_env": "VEDANSH_SITE_PASSWORD",
+        "folder_env": "VEDANSH_SCRAPER_FOLDER",
+        "bill_url_env": "VEDANSH_BILL_REPORT_URL",
+        "default_folder": r"C:\Users\ASUS\Desktop\nvos_to_vdb",
+        "reports": ("Admission", "Discharge", "Service"),
     },
 }
 if HOSPITAL_OVERRIDE:
@@ -76,7 +102,7 @@ if HOSPITAL_OVERRIDE:
     ]
     if not HOSPITALS_TO_RUN:
         raise ValueError(
-            "SCRAPER_HOSPITAL must be either NIMMS Multi Super Speciality Hospital or Surya Hospital."
+            "SCRAPER_HOSPITAL must match a configured hospital name."
         )
 else:
     HOSPITALS_TO_RUN = list(HOSPITAL_CONFIGS)
@@ -106,10 +132,15 @@ def _scrape_date_range(end, days_back):
 
 IPD_VISIT_TYPES = ("IPD",)     # used for the Admission and Discharge reports
 SERVICE_VISIT_TYPES = ("OPD", "Daycare", "Emergency")
+BILL_VISIT_TYPES = ("IPD", "Daycare", "Emergency")
 EMPTY_REPORT_HEADERS = {
     "Admission": ["File Id", "UHID", "Doa", "Service Final Amt"],
     "Discharge": ["File Id", "UHID", "Doa", "Dod", "Service Final Amt"],
     "Service": ["Service Date", "Service Name", "Service Type", "Service Final Amt"],
+    "Bill": [
+        "UHID", "File Id", "Panel Name", "Cash Due", "Credit Due",
+        "Settlement Amount Received",
+    ],
 }
 
 # Waiting behaviour for large date ranges
@@ -133,12 +164,17 @@ PASSWORD = None
 
 def configure_hospital(hospital_name):
     global HOSPITAL_NAME, hospital_config, SAVE_FOLDER, USERNAME, PASSWORD
+    global BILL_REPORT_URL
 
     HOSPITAL_NAME = hospital_name
     hospital_config = HOSPITAL_CONFIGS[hospital_name]
     SAVE_FOLDER = os.getenv(
         hospital_config["folder_env"],
         hospital_config["default_folder"],
+    )
+    BILL_REPORT_URL = os.getenv(
+        hospital_config["bill_url_env"],
+        os.getenv("BILL_REPORT_URL", DEFAULT_BILL_URL),
     )
     USERNAME = os.getenv(hospital_config["username_env"])
     PASSWORD = os.getenv(hospital_config["password_env"])
@@ -179,15 +215,14 @@ def start_driver():
     return driver
 
 
-def login(driver, wait):
+def _login_once(driver, wait):
     driver.get(LOGIN_URL)
-    time.sleep(2)  # give the page time to finish rendering
+    time.sleep(2)
 
-    # The "Welcome Back" login form may be a popup triggered by clicking the
-    # "Login" button in the top-right nav, rather than showing automatically.
+    # The login form may be a popup triggered by the top-right nav button.
     try:
         wait.until(EC.visibility_of_element_located((By.ID, "email")))
-    except Exception:
+    except TimeoutException:
         login_nav_button = wait.until(
             EC.element_to_be_clickable((By.XPATH, "//*[normalize-space()='Login']"))
         )
@@ -195,19 +230,37 @@ def login(driver, wait):
         time.sleep(1)
 
     email_field = wait.until(EC.visibility_of_element_located((By.ID, "email")))
-    password_field = wait.until(EC.visibility_of_element_located((By.ID, "password")))
-
+    password_field = wait.until(
+        EC.visibility_of_element_located((By.ID, "password"))
+    )
+    email_field.clear()
+    password_field.clear()
     email_field.send_keys(USERNAME)
     password_field.send_keys(PASSWORD)
 
-    login_button = wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, "button.login-but")))
+    login_button = wait.until(
+        EC.element_to_be_clickable((By.CSS_SELECTOR, "button.login-but"))
+    )
     login_button.click()
-
-    # The site redirects straight to the dashboard after login, so waiting
-    # for the URL to change away from the login page is the login signal.
     wait.until(EC.url_changes(LOGIN_URL))
-    time.sleep(1)  # let the dashboard finish loading
-    logging.info("Login successful")
+    time.sleep(1)
+
+
+def login(driver, wait):
+    for attempt in range(1, 3):
+        try:
+            _login_once(driver, wait)
+            logging.info("Login successful on attempt %s", attempt)
+            return
+        except Exception as error:
+            if attempt == 2:
+                logging.exception("Login failed after two attempts.")
+                raise RuntimeError(
+                    "NuvertOS login failed after two attempts."
+                ) from error
+            logging.warning(
+                "NuvertOS login attempt failed; retrying once: %s", error,
+            )
 
 
 def set_flatpickr_date(driver, field_name, date_str, date_format):
@@ -605,7 +658,7 @@ def run_report(
     report_name,
     date_from,
     date_to,
-    visit_types,
+    visit_types=None,
     *,
     clear_select_all=False,
 ):
@@ -614,10 +667,12 @@ def run_report(
 
     set_flatpickr_date(driver, "start_date", date_from, "Y-m-d H:i")
     set_flatpickr_date(driver, "end_date", date_to, "Y-m-d H:i:S")
-    select_visit_type(driver, visit_types, clear_select_all=clear_select_all)
+    if visit_types:
+        select_visit_type(driver, visit_types, clear_select_all=clear_select_all)
 
     has_data = click_search(driver, wait)
-    _verify_visit_type_checkboxes(driver, visit_types)
+    if visit_types:
+        _verify_visit_type_checkboxes(driver, visit_types)
     logging.info(
         "%s report search completed; rows_found=%s.",
         report_name,
@@ -661,24 +716,24 @@ def run_hospital(hospital_name):
         driver = start_driver()
         wait = WebDriverWait(driver, 15)
         login(driver, wait)
-        report_paths.append(run_report(
-            driver,
-            wait,
-            ADMISSION_URL,
-            "Admission",
-            date_from,
-            date_to,
-            IPD_VISIT_TYPES,
-            clear_select_all=True,
-        ))
-        report_paths.append(run_report(
-            driver, wait, DISCHARGE_URL, "Discharge", date_from, date_to,
-            IPD_VISIT_TYPES, clear_select_all=True,
-        ))
-        report_paths.append(run_report(
-            driver, wait, SERVICE_URL, "Service", date_from, date_to,
-            SERVICE_VISIT_TYPES
-        ))
+        report_configs = {
+            "Admission": (ADMISSION_URL, IPD_VISIT_TYPES, True),
+            "Discharge": (DISCHARGE_URL, IPD_VISIT_TYPES, True),
+            "Service": (SERVICE_URL, SERVICE_VISIT_TYPES, False),
+            "Bill": (BILL_REPORT_URL, BILL_VISIT_TYPES, True),
+        }
+        for report_name in hospital_config["reports"]:
+            report_url, visit_types, clear_select_all = report_configs[report_name]
+            report_paths.append(run_report(
+                driver,
+                wait,
+                report_url,
+                report_name,
+                date_from,
+                date_to,
+                visit_types,
+                clear_select_all=clear_select_all,
+            ))
     except Exception:
         logging.exception("Scraper automation failed; downloaded reports were retained.")
         if driver is not None:

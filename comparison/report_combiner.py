@@ -590,9 +590,14 @@ def _detect_report_kind(filename: str, frame: pd.DataFrame) -> str | None:
     if (
         re.search(r"\bbill\b", filename_key)
         and (file_id or uhid)
-        and _find_column(columns, _CASH_DUE_HEADERS)
-        and _find_column(columns, _CREDIT_DUE_HEADERS)
-        and _find_column(columns, _SETTLEMENT_AMOUNT_RECEIVED_HEADERS)
+        and any(
+            _find_column(columns, headers) is not None
+            for headers in (
+                _CASH_DUE_HEADERS,
+                _CREDIT_DUE_HEADERS,
+                _SETTLEMENT_AMOUNT_RECEIVED_HEADERS,
+            )
+        )
     ):
         return "Bill"
 
@@ -753,6 +758,7 @@ def _bill_records(
 ) -> tuple[list[dict[str, object]], None, str]:
     file_id_column = _find_column(frame.columns, _FILE_ID_HEADERS)
     uhid_column = _find_column(frame.columns, _UHID_HEADERS)
+    discharge_column = _find_column(frame.columns, _DISCHARGE_DATE_HEADERS)
     patient_column = _find_column(frame.columns, _PATIENT_HEADERS)
     doctor_column = _find_column(frame.columns, _DOCTOR_HEADERS)
     department_column = _find_column(frame.columns, _DEPARTMENT_HEADERS)
@@ -768,6 +774,11 @@ def _bill_records(
     cash_values = _amount_values(frame, cash_column)
     credit_values = _amount_values(frame, credit_column)
     received_values = _amount_values(frame, received_column)
+    discharge_values = (
+        _parse_date_column(frame[discharge_column].tolist())
+        if discharge_column is not None
+        else [None] * len(frame)
+    )
     records = []
     for row_index, row in enumerate(frame.itertuples(index=False, name=None)):
         file_id = _identifier_text(
@@ -776,7 +787,12 @@ def _bill_records(
         uhid = _identifier_text(
             _first_value(row, uhid_column, column_positions)
         )
-        if not file_id and not uhid:
+        dod = (
+            discharge_values[row_index].strftime("%Y-%m-%d")
+            if discharge_values[row_index] is not None
+            else ""
+        )
+        if not file_id and not uhid and not dod:
             continue
         amount_columns = (cash_column, credit_column, received_column)
         if not any(
@@ -799,6 +815,11 @@ def _bill_records(
             ),
             "panel_name": _text_value(
                 _first_value(row, panel_column, column_positions)
+            ),
+            "dod": (
+                discharge_values[row_index].strftime("%Y-%m-%d")
+                if discharge_values[row_index] is not None
+                else ""
             ),
             "cash_due": cash_values[row_index],
             "credit_due": credit_values[row_index],
@@ -823,17 +844,25 @@ def _match_bill_records(bill_records, visit_records):
 
     visits_by_file_id = {}
     visits_by_uhid = {}
+    visits_by_dod = {}
     for key in visits_by_key:
         file_id, uhid = key
         if file_id:
             visits_by_file_id.setdefault(file_id, set()).add(key)
         if uhid:
             visits_by_uhid.setdefault(uhid, set()).add(key)
+        for visit in visits_by_key[key]:
+            dod = visit.get("dod")
+            if dod:
+                visits_by_dod.setdefault(
+                    pd.Timestamp(dod).strftime("%Y-%m-%d"), set()
+                ).add(key)
 
     matched = {}
     for bill in bill_records:
         file_id = _identifier_text(bill.get("file_id"))
         uhid = _identifier_text(bill.get("uhid"))
+        bill_dod = str(bill.get("dod") or "").strip()
         match = None
         if file_id and uhid and (file_id, uhid) in visits_by_key:
             match = (file_id, uhid)
@@ -843,6 +872,10 @@ def _match_bill_records(bill_records, visit_records):
                 match = next(iter(candidates))
         if match is None and uhid:
             candidates = visits_by_uhid.get(uhid, set())
+            if len(candidates) == 1:
+                match = next(iter(candidates))
+        if match is None and bill_dod:
+            candidates = visits_by_dod.get(bill_dod, set())
             if len(candidates) == 1:
                 match = next(iter(candidates))
         if match is None:

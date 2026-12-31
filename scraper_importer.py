@@ -17,10 +17,17 @@ except ImportError:  # compatibility for older single-folder layouts
 HOSPITAL_NAME = "NIMMS Multi Super Speciality Hospital"
 _LEGACY_NIMMS_HOSPITAL_NAME = "NIMMS Hospital"
 _PREVIOUS_NIMMS_HOSPITAL_NAME = "NIMMS Multi super speciality hospital"
-SUPPORTED_HOSPITALS = ("NIMMS Multi Super Speciality Hospital", "Surya Hospital")
+SUPPORTED_HOSPITALS = (
+    "NIMMS Multi Super Speciality Hospital",
+    "Surya Hospital",
+    "NIMMS Dadri",
+    "Vedansh Hospital",
+)
 PROJECT_ROOT = Path(__file__).resolve().parent
 DEFAULT_SCRAPER_FOLDER = Path.home() / "Desktop" / "nvos_to_db"
 DEFAULT_SURYA_SCRAPER_FOLDER = Path.home() / "Desktop" / "ns to sdb"
+DEFAULT_DADRI_SCRAPER_FOLDER = Path.home() / "Desktop" / "novs_to_ndb"
+DEFAULT_VEDANSH_SCRAPER_FOLDER = Path.home() / "Desktop" / "nvos_to_vdb"
 
 
 def _normalize_hospital_name(hospital_name):
@@ -31,7 +38,8 @@ def _normalize_hospital_name(hospital_name):
         if normalized == supported_hospital.casefold():
             return supported_hospital
     raise ValueError(
-        "Scraper imports are available for NIMMS Multi Super Speciality Hospital and Surya Hospital."
+        "Scraper imports are available for NIMMS Multi Super Speciality "
+        "Hospital, Surya Hospital, NIMMS Dadri, and Vedansh Hospital."
     )
 
 
@@ -39,14 +47,24 @@ def _default_scraper_folder_candidates(hospital_name):
     env_name = (
         "DASHBOARD_SCRAPER_FOLDER"
         if hospital_name == "NIMMS Multi Super Speciality Hospital"
-        else "SURYA_SCRAPER_FOLDER"
+        else {
+            "Surya Hospital": "SURYA_SCRAPER_FOLDER",
+            "NIMMS Dadri": "NIMMS_DADRI_SCRAPER_FOLDER",
+            "Vedansh Hospital": "VEDANSH_SCRAPER_FOLDER",
+        }[hospital_name]
     )
     env_value = os.environ.get(env_name)
     if env_value:
         yield Path(env_value).expanduser()
 
-    if hospital_name == "Surya Hospital":
-        yield DEFAULT_SURYA_SCRAPER_FOLDER
+    if hospital_name in {
+        "Surya Hospital", "NIMMS Dadri", "Vedansh Hospital",
+    }:
+        yield {
+            "Surya Hospital": DEFAULT_SURYA_SCRAPER_FOLDER,
+            "NIMMS Dadri": DEFAULT_DADRI_SCRAPER_FOLDER,
+            "Vedansh Hospital": DEFAULT_VEDANSH_SCRAPER_FOLDER,
+        }[hospital_name]
         return
 
     yield Path.home() / "Desktop" / "nvos_to_db"
@@ -58,11 +76,26 @@ def _default_scraper_folder_candidates(hospital_name):
 
 
 def _resolve_scraper_folder(hospital_name):
-    if hospital_name == "Surya Hospital":
-        env_value = os.environ.get("SURYA_SCRAPER_FOLDER")
-        if env_value:
-            return Path(env_value).expanduser().resolve()
-        return DEFAULT_SURYA_SCRAPER_FOLDER.expanduser().resolve()
+    configured_folders = {
+        "NIMMS Multi Super Speciality Hospital": (
+            "DASHBOARD_SCRAPER_FOLDER", DEFAULT_SCRAPER_FOLDER,
+        ),
+        "Surya Hospital": (
+            "SURYA_SCRAPER_FOLDER", DEFAULT_SURYA_SCRAPER_FOLDER,
+        ),
+        "NIMMS Dadri": (
+            "NIMMS_DADRI_SCRAPER_FOLDER", DEFAULT_DADRI_SCRAPER_FOLDER,
+        ),
+        "Vedansh Hospital": (
+            "VEDANSH_SCRAPER_FOLDER", DEFAULT_VEDANSH_SCRAPER_FOLDER,
+        ),
+    }
+    env_name, default_folder = configured_folders[hospital_name]
+    env_value = os.environ.get(env_name)
+    if env_value:
+        return Path(env_value).expanduser().resolve()
+    if hospital_name != "NIMMS Multi Super Speciality Hospital":
+        return default_folder.expanduser().resolve()
 
     seen = set()
     for candidate in _default_scraper_folder_candidates(hospital_name):
@@ -75,16 +108,25 @@ def _resolve_scraper_folder(hospital_name):
         seen.add(key)
         if resolved.exists() and resolved.is_dir():
             return resolved
-    return DEFAULT_SCRAPER_FOLDER.expanduser().resolve()
+    return default_folder.expanduser().resolve()
 
 
 SCRAPER_FOLDER = _resolve_scraper_folder(HOSPITAL_NAME)
 REPORT_PATTERN = re.compile(
-    r"^(Admission|Discharge|Service)_(\d{4}-\d{2}-\d{2})_"
+    r"^(Admission|Discharge|Service|Bill)_(\d{4}-\d{2}-\d{2})_"
     r"(\d{2}-\d{2}-\d{2})\.xlsx$",
     re.IGNORECASE,
 )
 REPORT_KINDS = ("Admission", "Discharge", "Service")
+OPTIONAL_REPORT_KINDS = ("Bill",)
+REQUIRED_REPORT_KINDS_BY_HOSPITAL = {
+    "NIMMS Dadri": (*REPORT_KINDS, "Bill"),
+    "Vedansh Hospital": REPORT_KINDS,
+}
+OPTIONAL_REPORT_KINDS_BY_HOSPITAL = {
+    "NIMMS Dadri": (),
+    "Vedansh Hospital": (),
+}
 MAX_BATCH_SPAN = timedelta(hours=2)
 _IMPORT_LOCK = threading.Lock()
 
@@ -111,7 +153,14 @@ def _report_files(folder):
     return sorted(files, key=lambda item: (item["timestamp"], item["file_name"]))
 
 
-def _latest_complete_batch(files):
+def _latest_complete_batch(files, hospital_name=HOSPITAL_NAME):
+    hospital_name = _normalize_hospital_name(hospital_name)
+    required_kinds = REQUIRED_REPORT_KINDS_BY_HOSPITAL.get(
+        hospital_name, REPORT_KINDS,
+    )
+    optional_kinds = OPTIONAL_REPORT_KINDS_BY_HOSPITAL.get(
+        hospital_name, OPTIONAL_REPORT_KINDS,
+    )
     grouped = {}
     for item in files:
         grouped.setdefault(item["run_date"], {}).setdefault(
@@ -120,11 +169,16 @@ def _latest_complete_batch(files):
 
     for run_date in sorted(grouped, reverse=True):
         kinds = grouped[run_date]
-        if not all(kind in kinds for kind in REPORT_KINDS):
+        if not all(kind in kinds for kind in required_kinds):
             continue
+        available_kinds = [
+            kind
+            for kind in (*required_kinds, *optional_kinds)
+            if kind in kinds
+        ]
         best = None
         for choices in itertools.product(
-            *(kinds[kind] for kind in REPORT_KINDS)
+            *(kinds[kind] for kind in available_kinds)
         ):
             timestamps = [item["timestamp"] for item in choices]
             span = max(timestamps) - min(timestamps)
@@ -155,7 +209,7 @@ def get_scraper_status(folder=None, hospital_name=HOSPITAL_NAME):
     hospital_name = _normalize_hospital_name(hospital_name)
     folder = Path(folder) if folder is not None else _folder_for_hospital(hospital_name)
     files = _report_files(folder)
-    batch = _latest_complete_batch(files)
+    batch = _latest_complete_batch(files, hospital_name)
     known_hashes = _uploaded_hashes(hospital_name)
     batch_hashes = [
         hashlib.sha256(item["path"].read_bytes()).hexdigest()
@@ -220,11 +274,14 @@ def _import_scraper_folder(folder, hospital_name):
     files = _report_files(folder)
     if not files:
         raise ValueError(f"No scraper Excel reports were found in {folder}.")
-    batch = _latest_complete_batch(files)
+    batch = _latest_complete_batch(files, hospital_name)
     if not batch:
+        required_report_names = ", ".join(REQUIRED_REPORT_KINDS_BY_HOSPITAL.get(
+            hospital_name, REPORT_KINDS,
+        ))
         raise ValueError(
-            "A complete Admission, Discharge, and Service report set was not "
-            "found for the same scrape date."
+            f"A complete {required_report_names} report set for "
+            f"{hospital_name} was not found for the same scrape date."
         )
     source_files = [
         (item["file_name"], item["path"].read_bytes())

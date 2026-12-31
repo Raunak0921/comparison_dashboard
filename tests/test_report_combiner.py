@@ -209,6 +209,43 @@ class TestReportCombiner(unittest.TestCase):
         self.assertEqual(report[1]["detected_kind"], "Bill")
         self.assertEqual(report[1]["rows_used"], 0)
 
+    def test_bill_report_matches_unique_dod_fallback(self):
+        admission = csv_report(
+            admission_headers(),
+            [
+                ["F1", "U1", "Patient One", "Dr A", "Medicine", "TPA", "2026-08-01", "100", "90", "5", "10"],
+            ],
+        )
+        bill = csv_report(
+            [
+                "DOD", "UHID", "File Id", "Panel Name", "Cash Due",
+                "Credit Due", "Settlement Amount Received",
+            ],
+            [
+                ["2026-08-03", "", "", "TPA", "0", "200", "50"],
+            ],
+        )
+        discharge = csv_report(
+            [
+                "File Id", "UHID", "Doa", "Dod", "Service Final Amt",
+            ],
+            [
+                ["F1", "U1", "2026-08-01", "2026-08-03", "100"],
+            ],
+        )
+
+        merged, report = combine_reports([
+            ("Admission.csv", admission),
+            ("Discharge.csv", discharge),
+            ("Bill Report.csv", bill),
+        ])
+
+        bill_rows = merged.loc[merged["Type"] == "Bill"]
+        self.assertEqual(report[2]["detected_kind"], "Bill")
+        self.assertEqual(report[2]["rows_used"], 1)
+        self.assertEqual(len(bill_rows), 1)
+        self.assertEqual(bill_rows.iloc[0]["Credit Due"], 200)
+
     def test_discharge_room_category_is_preserved_in_combined_rows(self):
         discharge = csv_report(
             [
